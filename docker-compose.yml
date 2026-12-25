@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: zorahub-db
+    restart: unless-stopped
+    privileged: true
+    environment:
+      POSTGRES_DB: zorahub
+      POSTGRES_USER: zorahub
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - zorahub_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zorahub -d zorahub"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [zorahub_net]
+  app:
+    build: .
+    container_name: zorahub-app
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://zorahub:${DB_PASSWORD}@db:5432/zorahub
+      CONFIG_ENCRYPTION_KEY: ${CONFIG_ENCRYPTION_KEY}
+      HUB_ADMIN_USERNAME: ${HUB_ADMIN_USERNAME:-admin}
+      HUB_ADMIN_PASSWORD: ${HUB_ADMIN_PASSWORD}
+      HUB_ACCESS_KEY: ${HUB_ACCESS_KEY:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "26791:3000"
+    networks: [zorahub_net]
+volumes:
+  zorahub_pgdata:
+networks:
+  zorahub_net:
