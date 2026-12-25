@@ -80,10 +80,13 @@ docker volume create zorahub_pgdata
 docker volume create zorahub_appdata
 ```
 
-**简单模式**（沿用上面的 `.env`，只设置管理员账号 / 密码）：
+> 直接 Docker 的 db 必须带 `--privileged`（与 `docker-compose.yml` 的 db 配置一致）；不要把 5432 发布到宿主机。
+
+**简单模式**（只设置管理员账号 / 密码）：
 
 ```bash
 docker run -d --name zorahub-db --restart unless-stopped \
+  --privileged \
   --network zorahub_net \
   -e POSTGRES_USER=zorahub -e POSTGRES_DB=zorahub \
   -e POSTGRES_HOST_AUTH_METHOD=trust \
@@ -94,8 +97,9 @@ until docker exec zorahub-db pg_isready -U zorahub -d zorahub; do sleep 1; done
 
 docker run -d --name zorahub-app --restart unless-stopped \
   --network zorahub_net -p 26791:3000 \
-  --env-file .env \
   -e PGHOST=zorahub-db -e PGPORT=5432 -e PGUSER=zorahub -e PGDATABASE=zorahub \
+  -e HUB_ADMIN_USERNAME=admin \
+  -e HUB_ADMIN_PASSWORD='你的管理员密码' \
   -e HUB_DATA_DIR=/app/data \
   -v zorahub_appdata:/app/data \
   zorahub-app:local
@@ -105,6 +109,7 @@ docker run -d --name zorahub-app --restart unless-stopped \
 
 ```bash
 docker run -d --name zorahub-db --restart unless-stopped \
+  --privileged \
   --network zorahub_net \
   -e POSTGRES_USER=myuser -e POSTGRES_DB=mydb -e POSTGRES_PASSWORD='数据库密码' \
   -v zorahub_pgdata:/var/lib/postgresql/data \
