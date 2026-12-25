@@ -30,12 +30,14 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 要求：Docker Engine + Compose v2。
 
 ```bash
-git clone https://cnb.cool/pengnanke123/zora-hub.git
+git clone https://github.com/zoramedia/zora-hub.git
 cd zora-hub
 cp .env.example .env
 # 编辑 .env，至少确认下面这些
-docker compose up -d --build
+docker compose -p zorahub up -d --build
 ```
+
+> 以下统一使用 Compose project 名 `zorahub`（命令中的 `-p zorahub`），容器与卷名称才与文档一致。
 
 `.env` 至少确认：
 
@@ -59,7 +61,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - 管理后台：`http://<主机>:26791/login` → `/admin`，用 `HUB_ADMIN_USERNAME` / `HUB_ADMIN_PASSWORD` 登录。
 - 在「设置」页查看 / 复制统一访问 Key 和各个对接地址，再填到 Zora。
 - 健康检查：`curl http://127.0.0.1:26791/health`。
-- Compose 启动 `zorahub-db`（PostgreSQL 16）与 `zorahub-app`，宿主机 `26791` → 容器 `3000`，数据在命名卷 `zorahub_pgdata`。
+- Compose 启动 `zorahub-db`（PostgreSQL 16）与 `zorahub-app`（应用/API），宿主机 `26791` → 容器 `3000`；数据在命名卷 `zorahub_zorahub_pgdata`。
 - 首次启动幂等建表、创建管理员、创建默认路由组 `v1` 与 `v2`；没有 `HUB_ACCESS_KEY` 时随机生成一个 `zh_…` 访问 Key。
 
 **上线前必读：**
@@ -68,6 +70,16 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - `HUB_ADMIN_PASSWORD` 只在首次初始化管理员时生效，修改环境变量不会更新已有管理员的密码；后台目前没有改密界面。
 - 默认 HTTP 适合内网；公网部署请放在 HTTPS 反向代理之后，并自行限制 `/login` 的访问频率。
 - 不要 `docker compose down -v`，会删除数据库卷。
+
+### 更新已有部署
+
+```bash
+cd zora-hub
+git pull --ff-only
+docker compose -p zorahub up -d --build
+docker compose -p zorahub ps
+docker logs --tail=100 zorahub-app
+```
 
 ## 接入 Zora
 
@@ -182,4 +194,10 @@ src/
 - 模型厂商预设是静态列表，模型 ID 可能过期，可在编辑页手动改；调用日志无自动清理。
 - 海搜每日额度标记与纸鸢 token / 规则缓存保存在进程内存，重启后清空。
 
-本项目为私有项目（`package.json` 中 `private: true`），未声明开源许可证。
+## 开源许可证与二次开发
+
+本项目采用 [MIT License](./LICENSE) 开源。你可以自由使用、复制、修改、合并、发布、分发、再许可和销售本项目的副本，也可以二次开发；只需在副本或实质性部分中保留原始版权声明和本许可证文本。
+
+- 许可证全文：[`LICENSE`](./LICENSE)
+- 二次开发：Fork 后修改 `src/`，本地 `npm run dev` 调试；部署时重新执行 `docker compose -p zorahub up -d --build`。
+- 欢迎提交 Issue 和 Pull Request。

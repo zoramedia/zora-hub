@@ -1,7 +1,15 @@
 {
   "name": "zora-hub",
-  "private": true,
+  "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zoramedia/zora-hub.git"
+  },
+  "homepage": "https://github.com/zoramedia/zora-hub#readme",
+  "bugs": {
+    "url": "https://github.com/zoramedia/zora-hub/issues"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
