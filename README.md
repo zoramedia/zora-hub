@@ -29,57 +29,115 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 
 要求：Docker Engine + Compose v2。
 
+### 方式一：简单部署（只需管理员账号和密码）
+
+```bash
+git clone https://github.com/zoramedia/zora-hub.git
+cd zora-hub
+cp .env.example.simple .env
+# 只改 .env 里的 HUB_ADMIN_USERNAME 和 HUB_ADMIN_PASSWORD
+docker compose -p zorahub up -d --build
+```
+
+- 管理后台：`http://<主机>:26791/login` → `/admin`，用刚设置的管理员账号 / 密码登录。
+- 统一访问 Key 自动生成，在「设置」页查看 / 复制。
+- `CONFIG_ENCRYPTION_KEY` 无需设置：首次启动自动生成 256 位随机密钥，并保存到应用数据卷 `zorahub_appdata` 的 `/app/data/config-encryption-key`；重启 / 重建容器会继续使用。
+- 内置 PostgreSQL 只在 Docker 私有网络中使用 `POSTGRES_HOST_AUTH_METHOD=trust`，**不设数据库密码，5432 也不映射到宿主机**。需要自定义数据库账号密码请用高级部署。
+- 数据卷：`zorahub_zorahub_pgdata`（数据库）和 `zorahub_zorahub_appdata`（自动生成的加密密钥）；不要删除，不要 `docker compose down -v`。
+
+### 方式二：高级部署（自定义数据库账号密码等）
+
 ```bash
 git clone https://github.com/zoramedia/zora-hub.git
 cd zora-hub
 cp .env.example .env
-# 编辑 .env，至少确认下面这些
+# 编辑 .env：至少设置 HUB_ADMIN_PASSWORD，并按需自定义其余项
 docker compose -p zorahub up -d --build
 ```
 
-> 以下统一使用 Compose project 名 `zorahub`（命令中的 `-p zorahub`），容器与卷名称才与文档一致。
+高级可配置项（完整示例见 `.env.example`）：
 
-`.env` 至少确认：
+- `DB_USER` / `DB_NAME` / `DB_PASSWORD`：自定义内置 PostgreSQL 的账号 / 库名 / 密码；`POSTGRES_HOST_AUTH_METHOD=scram-sha-256`
+- `CONFIG_ENCRYPTION_KEY`：可显式指定；留空同样会自动生成并持久化
+- `HUB_ACCESS_KEY` / `PUBLIC_BASE_URL` / `HUB_PORT` 等
 
-```dotenv
-DB_PASSWORD=<数据库密码>
-CONFIG_ENCRYPTION_KEY=<32 字节以上随机串>
-HUB_ADMIN_USERNAME=admin
-HUB_ADMIN_PASSWORD=<后台管理员密码>
-PUBLIC_BASE_URL=http://<你的主机>:26791
-# 可选：HUB_ACCESS_KEY=<自定义访问 Key；不填会自动生成 zh_…>
-```
+> `DB_USER` / `DB_NAME` / `DB_PASSWORD` 和 `POSTGRES_HOST_AUTH_METHOD` 只在**空数据卷首次初始化**时生效，之后改环境变量不会改变已有数据库。想换请先备份并迁移数据。
 
-生成随机加密密钥：
+生成可选的加密密钥：
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
+### 直接 Docker 部署（不使用 Compose）
+
+先构建镜像并创建资源：
+
+```bash
+docker build -t zorahub-app:local .
+docker network create zorahub_net
+docker volume create zorahub_pgdata
+docker volume create zorahub_appdata
+```
+
+**简单模式**（沿用上面的 `.env`，只设置管理员账号 / 密码）：
+
+```bash
+docker run -d --name zorahub-db --restart unless-stopped \
+  --network zorahub_net \
+  -e POSTGRES_USER=zorahub -e POSTGRES_DB=zorahub \
+  -e POSTGRES_HOST_AUTH_METHOD=trust \
+  -v zorahub_pgdata:/var/lib/postgresql/data \
+  postgres:16-alpine
+
+until docker exec zorahub-db pg_isready -U zorahub -d zorahub; do sleep 1; done
+
+docker run -d --name zorahub-app --restart unless-stopped \
+  --network zorahub_net -p 26791:3000 \
+  --env-file .env \
+  -e PGHOST=zorahub-db -e PGPORT=5432 -e PGUSER=zorahub -e PGDATABASE=zorahub \
+  -e HUB_DATA_DIR=/app/data \
+  -v zorahub_appdata:/app/data \
+  zorahub-app:local
+```
+
+**高级模式**（自己设置数据库账号密码等）：
+
+```bash
+docker run -d --name zorahub-db --restart unless-stopped \
+  --network zorahub_net \
+  -e POSTGRES_USER=myuser -e POSTGRES_DB=mydb -e POSTGRES_PASSWORD='数据库密码' \
+  -v zorahub_pgdata:/var/lib/postgresql/data \
+  postgres:16-alpine
+
+until docker exec zorahub-db pg_isready -U myuser -d mydb; do sleep 1; done
+
+docker run -d --name zorahub-app --restart unless-stopped \
+  --network zorahub_net -p 26791:3000 \
+  -e PGHOST=zorahub-db -e PGPORT=5432 -e PGUSER=myuser -e PGDATABASE=mydb -e PGPASSWORD='数据库密码' \
+  -e HUB_ADMIN_USERNAME=admin -e HUB_ADMIN_PASSWORD='管理员密码' \
+  -e HUB_DATA_DIR=/app/data \
+  -v zorahub_appdata:/app/data \
+  zorahub-app:local
+```
+
+高级直接 Docker 也可加 `-e CONFIG_ENCRYPTION_KEY=...`、`-e HUB_ACCESS_KEY=...`、`-e PUBLIC_BASE_URL=...`；不设 `CONFIG_ENCRYPTION_KEY` 时同样首次启动自动生成。
+
 启动后：
 
-- 管理后台：`http://<主机>:26791/login` → `/admin`，用 `HUB_ADMIN_USERNAME` / `HUB_ADMIN_PASSWORD` 登录。
-- 在「设置」页查看 / 复制统一访问 Key 和各个对接地址，再填到 Zora。
+- 管理后台：`http://<主机>:26791/login` → `/admin`。
 - 健康检查：`curl http://127.0.0.1:26791/health`。
-- Compose 启动 `zorahub-db`（PostgreSQL 16）与 `zorahub-app`（应用/API），宿主机 `26791` → 容器 `3000`；数据在命名卷 `zorahub_zorahub_pgdata`。
-- 首次启动幂等建表、创建管理员、创建默认路由组 `v1` 与 `v2`；没有 `HUB_ACCESS_KEY` 时随机生成一个 `zh_…` 访问 Key。
+- 查看日志：`docker logs -f zorahub-app`。
+- Compose 部署容器名：`zorahub-app`（应用 / API）和 `zorahub-db`（PostgreSQL 16），宿主机 `26791` → 容器 `3000`。
+- 首次启动幂等建表、创建管理员、创建默认路由组 `v1` 与 `v2`；没有 `HUB_ACCESS_KEY` 时自动生成 `zh_…` 访问 Key。
+- 更新已有部署：`git pull --ff-only && docker compose -p zorahub up -d --build`。
 
 **上线前必读：**
 
-- `CONFIG_ENCRYPTION_KEY` 首次写入数据后**不要更换**：已保存的模型 API Key、片源凭据、TMDB 密钥、Webhook 密钥、访问 Key 都依赖它解密。
+- `CONFIG_ENCRYPTION_KEY` 在已有加密数据后**不要更换**：可显式设置，也可留空让应用自动生成并保存到 `zorahub_appdata` 卷。丢失该卷或换错密钥会无法解密已保存的模型 API Key、片源凭据、TMDB 密钥、Webhook 密钥、访问 Key。
 - `HUB_ADMIN_PASSWORD` 只在首次初始化管理员时生效，修改环境变量不会更新已有管理员的密码；后台目前没有改密界面。
 - 默认 HTTP 适合内网；公网部署请放在 HTTPS 反向代理之后，并自行限制 `/login` 的访问频率。
-- 不要 `docker compose down -v`，会删除数据库卷。
-
-### 更新已有部署
-
-```bash
-cd zora-hub
-git pull --ff-only
-docker compose -p zorahub up -d --build
-docker compose -p zorahub ps
-docker logs --tail=100 zorahub-app
-```
+- 不要 `docker compose down -v`，会删除数据库卷和 `zorahub_appdata`（加密密钥）卷。
 
 ## 接入 Zora
 
@@ -101,13 +159,17 @@ docker logs --tail=100 zorahub-app
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `3000` | 服务监听端口 |
-| `DATABASE_URL` | `postgres://zorahub:zorahub@localhost:5432/zorahub` | PostgreSQL 连接串 |
-| `CONFIG_ENCRYPTION_KEY` | `zora-hub-dev-key-change-me` | 加密 API Key / Token / 访问 Key 的主密钥；**生产必须换成随机强密钥，并在首次启动前定好** |
+| `DATABASE_URL` | 空 | 可选：显式 PostgreSQL 连接串（设置后覆盖下面的 PG*） |
+| `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` | Compose 注入 | 连接内置 PostgreSQL；应用通过 pg 环境变量读取 |
+| `CONFIG_ENCRYPTION_KEY` | 首次启动自动生成 | 加密 API Key / Token / 访问 Key 的主密钥；空时生成并保存到 `HUB_DATA_DIR/config-encryption-key`，已有数据后不要换 |
+| `HUB_DATA_DIR` | 工作目录下 `data`（容器内 `/app/data`） | 应用数据目录；保存自动生成的加密密钥。Compose 挂载 `zorahub_appdata` |
 | `HUB_ADMIN_USERNAME` | `admin` | 首次创建管理员的用户名 |
-| `HUB_ADMIN_PASSWORD` | 空 | 首次创建管理员的密码；已有管理员后不再使用 |
-| `HUB_ACCESS_KEY` | 空 | 首次生成访问 Key 时可指定；不填随机生成 `zh_…` |
-| `PUBLIC_BASE_URL` | 空 | 管理后台展示 / 复制对接地址用的对外前缀；为空时按请求的 Host 生成，不影响监听 |
-| `DB_PASSWORD` | — | 仅 `docker-compose.yml` 用来拼数据库连接串，应用不读取 |
+| `HUB_ADMIN_PASSWORD` | 空 | 首次创建管理员的密码（必填）；已有管理员后不再使用 |
+| `HUB_ACCESS_KEY` | 空 | 首次生成访问 Key 时可指定；不填自动生成 `zh_…` |
+| `PUBLIC_BASE_URL` | 空 | 管理后台展示 / 复制对接地址用的对外前缀；为空时按请求 Host 生成 |
+| `DB_USER` / `DB_NAME` / `DB_PASSWORD` | `zorahub` / `zorahub` / 空 | Compose 内置 PostgreSQL 的账号 / 库名 / 密码（高级模式；仅首次初始化生效） |
+| `POSTGRES_HOST_AUTH_METHOD` | `scram-sha-256` | 简单模式模板设为 `trust`（仅私有 Docker 网络）；高级模式用密码认证 |
+| `HUB_PORT` | `26791` | Compose 映射的宿主机端口 |
 
 ## 管理后台
 
@@ -164,7 +226,7 @@ docker logs --tail=100 zorahub-app
 
 ```bash
 npm install
-# 在 .env 中写 DATABASE_URL / HUB_ADMIN_PASSWORD / CONFIG_ENCRYPTION_KEY
+# 在 .env 中写 DATABASE_URL 和 HUB_ADMIN_PASSWORD；CONFIG_ENCRYPTION_KEY 可不填（自动生成到 ./data）
 npm run dev     # tsx src/server.ts，改代码后需重启
 npm run build   # tsc 编译到 dist/
 npm start       # node dist/server.js

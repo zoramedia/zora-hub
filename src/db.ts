@@ -2,7 +2,7 @@ import pg from "pg";
 import { ADMIN_PASSWORD, ADMIN_USERNAME, DATABASE_URL, INITIAL_ACCESS_KEY } from "./config.js";
 import { decryptText, encryptText, hashPassword, randomToken } from "./crypto.js";
 
-export const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 10 });
+export const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL, max: 10 }) : new pg.Pool({ max: 10 });
 
 export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> {
   const result = await pool.query<T>(text, params);
