@@ -1,6 +1,6 @@
 ---
 name: zora-hub-install
-description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码；Linux 服务器会先给用户一张可直接填写的 SSH 表单（IP/host、端口、用户名、密码，可选其他登录方式）。触发关键词「部署」：用户说“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”时就要调用此 Skill；说“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时也使用。
+description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码；Linux 服务器会先给用户一张可直接填写的 SSH 表单（IP/host、端口、用户名、密码，可选其他登录方式）。用户选了 NAS 品牌时，会按常见 NAS 数据目录参考推荐路径。触发关键词「部署」：用户说“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”时就要调用此 Skill；说“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时也使用。
 ---
 
 # 给用户安装 Zora Hub
@@ -28,13 +28,14 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 ### 第 1 步：先问「部署到哪里」——Linux 服务器直接发 SSH 表单
 
-用户只说“帮我装 / 部署 zora-hub”时，**第一条回复**先问“要部署到 Linux 服务器，还是本机？”，并把下面这张表单一起发过去。一次问完，允许用户回“用推荐”。
+用户只说“帮我装 / 部署 zora-hub”时，**第一条回复**先问“要部署到普通 Linux 服务器、NAS（哪个品牌），还是本机？”，并把下面这张表单一起发过去。一次问完，允许用户回“用推荐”。
 
 如果用户说部署到 **Linux 服务器**（或还没说明），直接给一张可以直接复制回填的 SSH 表单，不要拆成很多来回问：
 
 ```text
 请复制下面表单，把冒号后面的内容改好发我：
 - 服务器 IP 或 host：
+- 设备类型 / NAS 品牌（普通 Linux 写“Linux”；NAS 可填 群晖 Synology / 威联通 QNAP / 华芸 ASUSTOR / 铁威马 TerraMaster / 绿联 UGREEN / 飞牛 fnOS / 极空间 / 万由 U-NAS / TrueNAS / Unraid / CasaOS / ZimaOS / 其他；不知道可不填）：
 - SSH 端口（默认 22）：
 - SSH 用户名：
 - SSH 密码：
@@ -47,6 +48,7 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 - 用户用 SSH key / ssh-agent / 其他方式登录时：让他在「其他登录方式」里写清楚（例如密钥路径、登录命令、云平台登录方式），不一定用密码。
 - 用户给了完整 ssh 命令时直接解析使用。
+- 用户是 NAS：记下品牌，推荐路径时先看下面的《常见 NAS 的 Docker 数据目录参考》，仍以 SSH 实测为准。
 - 如果用户要装本机，跳过表单，问清部署目录、管理员账号密码、端口即可。
 - 用户已经给全的信息不要重复问。
 
@@ -78,6 +80,30 @@ docker system df 2>/dev/null | head -20
 3. **权限把关**：目录不存在就用 `mkdir -p` 创建（创建失败就是没权限）；已有别的数据就换一个目录，不要覆盖。不要选 `/tmp`、`/run` 这类重启可能丢的位置。
 4. **同时看 Docker 数据根目录的空间**：`DockerRootDir`（通常是 `/var/lib/docker`）所在盘也要有空间（建议至少 1–2GB 以上）。SQLite 命名卷 `zorahub_zorahub_appdata` 实际落在 DockerRootDir 下，**不在** `INSTALL_DIR` 里。若 DockerRootDir 所在盘很小，提醒用户：可以把 compose 的 volume 改成大盘上的 bind 目录，或改 Docker data-root（先问用户，不要擅自改）。
 5. 如果已有本 Skill 装的 compose / `zorahub-app` 容器：沿用已有目录（升级），不要装第二套。
+
+
+#### 常见 NAS 的 Docker 数据目录参考（2026-12 调研，仅作参考）
+
+用户选了 NAS 品牌时，先看下表，再用 SSH 的 `df -hT` / `ls -ld` 确认实际存在的存储池和写权限。`<N>` 是实际存储池编号（volume1、volume2…），不是让你原样写 `<N>`。各品牌固件版本、存储池编号和用户设置会变，**最终以 `docker info`、`docker inspect` 和实际目录为准；仍优先参考已有 Docker 容器的 `Mounts.Source` / `compose_dir`**。
+
+| NAS 品牌 | 常见 Docker / Compose 数据目录（参考） | 推荐做法 |
+| --- | --- | --- |
+| 群晖 Synology | `/volume<N>/docker/<project>`（DSM Container Manager 的 docker 共享文件夹）；DockerRootDir 常见 `/volume<N>/@docker` | 用 `/volume1/docker/zora-hub`（先确认哪个 volume 可用） |
+| 威联通 QNAP | `/share/Container/<project>`（Container Station 的共享文件夹，文件管理器可见）；物理位置在 `/share/CACHEDEV<N>_DATA/...`，Docker root 常见 `/share/CACHEDEV1_DATA/.qpkg/container-station` | 用 `/share/Container/zora-hub` |
+| 华芸 ASUSTOR | `/volume<N>/Docker/<project>`（Docker 共享文件夹，D 大写） | 用 `/volume1/Docker/zora-hub` |
+| 铁威马 TerraMaster | TOS 6 常见 `/Volume<N>/docker/<project>`；TOS 5 可能是 `/Volume<N>/User/docker/<project>`；官方 App 数据在 `/Volume<N>/DockerAppData/<appid>/` | 先 `ls /Volume*` 看实际目录，通常 `/Volume1/docker/zora-hub` |
+| 绿联 UGREEN（UGOS Pro） | `/volume<N>/docker/<project>`（官方示例 `/volume1/docker/memos`）；旧版另有 `.ugreen_nas` 路径 | 用 `/volume1/docker/zora-hub` |
+| 飞牛 fnOS | `/vol<N>/<用户ID>/docker/<project>`，首个用户通常是 `1000`；Docker data-root 常见 `/vol1/docker`（系统目录，别放项目） | 用 `/vol1/1000/docker/zora-hub`，先确认 `ls -ld /vol1/1000` |
+| CasaOS / ZimaOS | `/DATA/AppData/<app>`（ZimaOS 可重定向 AppData，用 `readlink -f /DATA/AppData` 看真实位置） | 用 `/DATA/AppData/zora-hub` |
+| Unraid | `/mnt/user/appdata/<app>`（appdata 共享）；也可能在 `/mnt/cache/...` 或 `/mnt/disk*/...` | 用 `/mnt/user/appdata/zora-hub` |
+| TrueNAS SCALE | 数据池在 `/mnt/<pool>/`；新版 Docker 应用在隐藏的 `/mnt/.ix-apps`，旧版在 `/mnt/<pool>/ix-applications`，**不要直接往这些系统目录写** | 在 `/mnt/<pool>/apps/zora-hub` 建 dataset（或用户已有的 apps 目录）；用 `zfs list` / `df -hT` 确认 |
+| 万由 U-NAS | `/mnt/unas/data/docker/<project>` | 用 `/mnt/unas/data/docker/zora-hub` |
+| 极空间 | 与版本、存储池、手机号相关（社区见 `/tmp/zfsv3/sata*/<手机号>/data/docker/<project>`），不固定 | 不要写死；用 `docker inspect` 看现有 Docker 目录，或让用户在 UI 新建后给路径 |
+
+- 表中 `volume1` / `vol1` / `Volume1` 只是常见示例：先 `ls -d /volume* /vol* /Volume* /share/* /mnt/* 2>/dev/null` 和 `df -hT` 找实际存在的池，选空闲空间大、当前 SSH 用户可写的那个。
+- **不要把部署文件放进 DockerRootDir 这类系统目录**（如 `/volume1/@docker`、`/share/CACHEDEV1_DATA/.qpkg/container-station`、`/vol1/docker`）；SQLite 命名卷 `zorahub_zorahub_appdata` 已由 Docker 管理。
+- 用户说“其他品牌 / 不知道品牌”就别猜，回到上面的通用方法看 `df -hT` 和 `docker inspect`。有些 NAS 默认关闭 SSH：告诉用户在 NAS 设置里开启 SSH 后再继续，或让用户提供可用的登录方式/控制台。
+- 参考来源（2026-12-26 查询）：[社区 NAS 路径说明](https://github.com/kwebi/nas-compose/blob/main/volumes.md)、[Synology Container Manager 官方文章](https://kb.synology.com/en-au/insights/Use_Container_Manager_to_run_web_app)、[Unraid 官方文档](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/managing-and-customizing-containers/)、[TerraMaster 开发者文档](https://help.terra-master.com/cn/developer/development-docs/permission-model)、[UGREEN 官方示例](https://ai.ugreen.com/blogs/how-to/install-memos-ugreen-nas)、[TrueNAS 论坛说明](https://forums.truenas.com/t/mnt-ix-apps-vs-mnt-pool-ix-applications/55851)、[ZimaOS 文档](https://shop.zimaspace.com/pages/zimaos-docker-app-paths-plex-host-container-volumes)。
 
 **兜底推荐（只用于还没探测到更好选择时）：** root 且 `/opt` 可写 → `/opt/zora-hub`；普通用户且有可写 `/data` → `/data/home/zora-hub`；只有 home 可写 → `$HOME/zora-hub`。但 **要先看磁盘空间，不要只凭「root 就放 /opt」**。
 
