@@ -27,14 +27,14 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 
 ## 快速部署（Docker Compose，传统方式）
 
-要求：Docker Engine + Compose v2。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
+要求：Docker Engine + Compose v2。默认直接使用 Docker Hub 镜像 **pengnanke/zora-hub:latest**。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
 
 ~~~bash
 git clone https://github.com/zoramedia/zora-hub.git
 cd zora-hub
 cp .env.example.simple .env
 # 只改 HUB_ADMIN_USERNAME 和 HUB_ADMIN_PASSWORD
-docker compose up -d --build
+docker compose up -d
 ~~~
 
 - 管理后台：http://<主机>:26791/login → /admin；健康检查：http://127.0.0.1:26791/health
@@ -48,8 +48,9 @@ docker compose up -d --build
 
 ~~~bash
 docker compose logs -f app
-git pull --ff-only && docker compose up -d --build   # 更新代码并重建
-docker compose down                                  # 停止（保留数据卷）
+docker compose pull && docker compose up -d   # 更新 Docker Hub 镜像
+docker compose build                          # 本地改代码后构建同名本地镜像，再 docker compose up -d
+docker compose down                           # 停止（保留数据卷）
 ~~~
 
 > `HUB_ADMIN_PASSWORD` 只在首次创建管理员时生效。
