@@ -56,7 +56,7 @@ docker compose down                                  # 停止（保留数据卷�
 
 ### AI 交互式安装（Skill）
 
-不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，然后完成部署并验证。上面的 Docker Compose 传统方式仍然可用。
+不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。这个 Skill 自带 `docker-compose.yml` 和 `.env` 默认模板：AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，按对话答案改好模板后直接拉 Docker Hub 镜像启动并验证——**不需要 clone 代码或本地构建**。上面的 Docker Compose 传统方式仍然可用。
 
 ## 接入 Zora
 
