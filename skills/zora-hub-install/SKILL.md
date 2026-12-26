@@ -238,4 +238,9 @@ Zora Hub 已部署 ✅
 - 数据：zorahub_zorahub_appdata 卷 · /app/data/zora-hub.sqlite
 - 统一访问 Key：登录后台 →「设置」页查看
 - 日志：cd <INSTALL_DIR> && docker compose logs -f app
+- 拉取最新镜像更新重启：
+  cd <INSTALL_DIR>
+  docker compose pull
+  docker compose up -d
+  curl -fsS http://127.0.0.1:<port>/health
 ```
