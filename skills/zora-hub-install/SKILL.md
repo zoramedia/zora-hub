@@ -15,6 +15,17 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 仓库（只供参考，安装时不用访问）：https://github.com/zoramedia/zora-hub
 
+## 给 AI 的执行须知（先读这）
+
+- 先把整份文档读完再开始；按第 1 → 5 步走，不要跳步。
+- 你负责动手：所有命令由你通过 SSH 在目标机上执行，不是让用户照着抄。
+- 每次只问一个问题，等用户回答再问下一个；用户已经给了的不要重复问。
+- 每一步成功才继续；最后必须全部通过「验证清单」才算成功，再发「最终回复模板」。
+- 不需要下载源码 / git clone。真正要写的就是两个文件：`docker-compose.yml` 和 `.env`。
+- 下文的 `$INSTALL_DIR`、`$HUB_PORT` 是已确认的值；在同一次 SSH 会话 / 脚本里先设好再用。Docker 需要 sudo 时，给每个 `docker` / `docker compose` 加 `sudo`。
+
+**安装成功的标准**：`docker compose ps` 里 `zorahub-app` 是 Up；`curl -fsS http://127.0.0.1:$HUB_PORT/health` 返回 `{"status":"ok","service":"zora-hub"}`；`/login` 返回 200；容器内 `/app/data/zora-hub.sqlite` 存在。
+
 ## 核心纪律
 
 - 只在用户明确授权的主机/账号上操作。不要尝试登录未知主机或扫描别人的网络。
@@ -32,7 +43,7 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 按下面顺序一项一项来；用户已经主动给出的项就跳过，不要重复问：
 
-1. 「要部署到哪台服务器？请给我服务器 IP 或 host。」
+1. 「要部署到哪台服务器？请给我服务器 IP 或 host（本机安装就直接说“本机”）。」
 2. 「SSH 端口是多少？（默认 22，直接回车用 22）」
 3. 「SSH 用户名是什么？」
 4. 「SSH 密码是什么？如果不用密码登录，也可以告诉我 SSH 密钥路径 / ssh-agent / 其他登录方式。」
@@ -58,6 +69,8 @@ docker ps -a --format '{{.Names}} | {{.Image}} | {{.Ports}}' | head -30
 docker inspect $(docker ps -aq | head -30) --format '{{.Name}} | {{range .Mounts}}{{.Type}}:{{.Source}} => {{.Destination}} {{end}} | compose_dir={{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null | head -40
 docker system df 2>/dev/null | head -20
 ```
+
+如果用户是本机：直接在本机执行这些探测命令，不用 SSH。先确认 `uname -s` 是 Linux（NAS 也算）；不是就告诉用户本 Skill 只支持 Linux + Docker。如果输出里没有 `docker` 或 `docker compose`，先按第 3 步征得用户同意安装后再继续。
 
 **选择推荐目录的顺序（必须按这个来，最后把推荐结果和理由给用户）：**
 
@@ -132,7 +145,19 @@ sudo usermod -aG docker "$USER"          # 需要重新登录或用 sudo docker
 
 ### 第 4 步：用对话答案填模板 → 写文件 → 启动
 
-先在目标机器上建目录：`mkdir -p "$INSTALL_DIR" && cd "$INSTALL_DIR"`。
+把确认过的值设成 shell 变量，然后建目录、进入目录：
+
+```bash
+export INSTALL_DIR=/确认过的/部署路径
+export HUB_PORT=26791
+mkdir -p "$INSTALL_DIR" && cd "$INSTALL_DIR"
+```
+
+- 后面所有 `docker compose ...` 都要在 `$INSTALL_DIR` 里执行（前面先 `cd "$INSTALL_DIR"`）。
+- 如果 `docker` 需要 sudo：后面所有 `docker` / `docker compose` 命令都加 `sudo` 前缀。
+- 如果 `docker compose version` 报错但 `docker-compose version` 可用，把下文 `docker compose` 换成 `docker-compose`；两者都没有就先装 Compose v2 插件。
+
+写完两个文件后、拉镜像前，先 `docker compose config -q` 验证 compose 语法能过；不通过就修模板 / 值，不要继续。
 
 #### 默认 docker-compose.yml（这就是初始脚本，原样使用）
 
@@ -227,6 +252,7 @@ docker compose up -d --pull never
 - 镜像源拉到的是同一个 Docker Hub 镜像；**打回 `pengnanke/zora-hub:latest` 后 compose 的 `image:` 不用改**。`docker tag` 不复制层，只增加一个本地名字。
 - 如果某个源要求 `<mirror>/docker.io/pengnanke/zora-hub:latest` 这种带 `docker.io/` 的写法，也试一下；成功后同样 `docker tag` 回 `pengnanke/zora-hub:latest`。
 - 有些源可能限中国大陆、要登录或已失效；某个失败就继续下一个，不要停。全失败就把错误告诉用户，问是否有可用镜像源/代理。
+- 某个源 2 分钟没反应就用 Ctrl-C 中断换下一个源（有 `timeout` 命令时可包一层 `timeout 180 docker pull ...`），不要无限等。
 
 
 等待健康检查（最多 90 秒）：
