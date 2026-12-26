@@ -1,6 +1,6 @@
 ---
 name: zora-hub-install
-description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码。SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选（也可以自己写路径）。触发关键词「部署」：用户说“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”时就要调用此 Skill；说“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时也使用。
+description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码。镜像拉取失败会换多个镜像源重试，成功后打回原 tag 再部署。SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选（也可以自己写路径）。触发关键词「部署」：用户说“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”时就要调用此 Skill；说“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时也使用。
 ---
 
 # 给用户安装 Zora Hub
@@ -197,12 +197,37 @@ HUB_ACCESS_KEY=
 
 写盘（用 heredoc 或等价方式写入确认后的内容），再 `chmod 600 .env`。
 
-然后拉镜像并启动：
+#### 拉镜像：多源重试 → 成功后打回原 tag → 再部署
+
+Docker Hub 直连或某个镜像站可能拉不下来。**不要只在 Docker Hub 试一次就放弃**：按下面列表挨个源重试，每个源最多 3 次（间隔 2 秒），直到某次成功。成功后用 `docker tag` 打回原 tag `pengnanke/zora-hub:latest`，再 `docker compose up -d --pull never` 部署（本地已有原 tag，不再让 compose 去拉网）。
 
 ```bash
-docker compose pull
-docker compose up -d
+IMAGE=pengnanke/zora-hub:latest
+# 先试 Docker Hub 直连，然后依次试镜像源（2026-12-26 在 instabox 上实测过前 14 个能拉）。
+# 用户给了自定义镜像源/代理，就把它放到列表前面。
+MIRRORS="docker.1ms.run dockerproxy.net docker.m.daocloud.io docker.1panel.dev docker.awsl9527.cn dockerproxy.cool dockerproxy.com docker.lefu.men docker.rimuru.cc docker.gmssh.com docker.sparkcr.cn hub.zstack.dpdns.org docker.mrxn.net hub.rat.dev docker.xuanyuan.me docker.1panel.live free.hubfast.cn docker.jiaxin.site proxy.vvvv.ee"
+got=0
+for mirror in "" $MIRRORS; do
+  if [ -z "$mirror" ]; then src="$IMAGE"; else src="$mirror/$IMAGE"; fi
+  for try in 1 2 3; do
+    echo "尝试拉取 $src（第 $try 次）"
+    if docker pull "$src"; then
+      if [ "$src" != "$IMAGE" ]; then docker tag "$src" "$IMAGE"; fi
+      got=1
+      break 2
+    fi
+    sleep 2
+  done
+done
+if [ "$got" != 1 ]; then echo '所有镜像源都没拉下来，请让用户提供可用镜像源/代理'; exit 1; fi
+docker image inspect "$IMAGE" >/dev/null
+docker compose up -d --pull never
 ```
+
+- 镜像源拉到的是同一个 Docker Hub 镜像；**打回 `pengnanke/zora-hub:latest` 后 compose 的 `image:` 不用改**。`docker tag` 不复制层，只增加一个本地名字。
+- 如果某个源要求 `<mirror>/docker.io/pengnanke/zora-hub:latest` 这种带 `docker.io/` 的写法，也试一下；成功后同样 `docker tag` 回 `pengnanke/zora-hub:latest`。
+- 有些源可能限中国大陆、要登录或已失效；某个失败就继续下一个，不要停。全失败就把错误告诉用户，问是否有可用镜像源/代理。
+
 
 等待健康检查（最多 90 秒）：
 
@@ -256,7 +281,7 @@ console.log(out);
 ```
 
    拿到输出路径后 `docker cp zorahub-app:<路径> ./zora-hub-backup.sqlite` 留档。
-3. `docker compose pull && docker compose up -d`，再按上面的验证清单检查。
+3. 按第 4 步的「多源重试拉镜像 → 成功后 `docker tag` 回 `pengnanke/zora-hub:latest` → `docker compose up -d --pull never`」更新，再按上面的验证清单检查。
 4. 从旧 PostgreSQL 版升级：新版使用 SQLite，**不会自动导入旧 PG 数据**；旧 `DB_*` / `DATABASE_URL` / `POSTGRES_*` 可以删。先明确告诉用户并确认；不要删除旧数据卷。
 
 ## 常见问题
@@ -264,7 +289,7 @@ console.log(out);
 - **`HUB_ADMIN_PASSWORD` 报错 / 容器退出**：`.env` 没写或 compose 没读到；写好后 `docker compose up -d`。
 - **端口已占用**：改 `.env` 的 `HUB_PORT` 后 `docker compose up -d`。
 - **登录不了**：`HUB_ADMIN_PASSWORD` 只在空库第一次初始化时生效；之后改它不会改已有管理员密码。不要擅自删库，先问用户。
-- **镜像拉不下来 / manifest unknown**：确认服务器能访问 Docker Hub，镜像名是 `pengnanke/zora-hub:latest`；不要改错 tag。
+- **镜像拉不下来 / manifest unknown / timeout**：不要直接放弃，按第 4 步的源列表换多个镜像源重试（每个源最多 3 次），成功后 `docker tag` 回 `pengnanke/zora-hub:latest`，再 `docker compose up -d --pull never`。全部失败才问用户要镜像源/代理；不要改 compose 的 image 名。
 - **数据在哪里**：命名卷 `zorahub_zorahub_appdata` → 容器内 `/app/data/zora-hub.sqlite`。不要 `docker compose down -v`。
 - **想从源码构建**：只有源码开发才需要看仓库 README 的「快速部署（传统方式）」，本 Skill 不用下载源码。
 
@@ -280,7 +305,7 @@ Zora Hub 已部署 ✅
 - 日志：cd <INSTALL_DIR> && docker compose logs -f app
 - 拉取最新镜像更新重启：
   cd <INSTALL_DIR>
-  docker compose pull
+  docker compose pull   # 失败就按本 skill 的多源重试，成功后 docker tag 回 pengnanke/zora-hub:latest
   docker compose up -d
   curl -fsS http://127.0.0.1:<port>/health
 ```
