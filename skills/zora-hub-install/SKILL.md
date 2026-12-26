@@ -31,7 +31,7 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 用户只说“帮我装 zora-hub”时，**第一条回复就要先问下面这些**，一次问完并给推荐值（允许用户回“用推荐”）：
 
 1. **部署到哪里**：服务器的 SSH 地址（host）、SSH 端口（默认 22）、**SSH 用户名**和**SSH 密码**；如果装在本机，直接说“本机”。用户给了一个完整 ssh 命令时直接解析使用。如果已经配置了免密 SSH key，可以只说明用密钥登录。
-2. **部署目录**：要部署到哪个目录？用户不知道就告诉他“连上后我会根据权限和磁盘给你推荐一个最合适的路径”。
+2. **部署目录**：要部署到哪个目录？用户不知道就告诉他“连上后我会看磁盘剩余空间、其他 Docker 容器的数据放在哪、以及当前用户的写权限，给你推荐一个空间大且合适的路径”。
 3. **管理员用户名**（推荐 `admin`）和**密码**：用户给一个，或让你生成。这个密码只在首次创建管理员时生效。
 4. **端口**：默认 26791；连上后检查占用，如占用就推荐 26792 起的空闲端口。
 
@@ -39,37 +39,41 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 若用户回“你看着办 / 都听你的”，能用推荐值的地方用推荐值，但 SSH 地址和账号密码仍要问清。
 
-### 第 2 步：探测环境并给推荐路径
+### 第 2 步：探测环境，按「空间 + 已有容器参考 + 权限」给推荐路径
 
 拿到 SSH 地址、端口、用户名和密码后，用非交互方式连接并执行只读探测：例如 `sshpass -e ssh -p <PORT> <USER>@<HOST>` 或 Python paramiko；密码放临时环境变量，不写进命令行历史、文件或日志。也可以直接使用已配置的 SSH key。密码登录失败就如实告诉用户，不要反复乱试。sudo 只在需要时用。
 
 ```bash
 id -un; uname -s; uname -m
 command -v docker && docker --version; docker compose version
-docker info --format '{{.ServerVersion}}' 2>/dev/null
-df -h / /opt /data "$HOME" 2>/dev/null
+docker info --format 'ServerVersion={{.ServerVersion}} DockerRootDir={{.DockerRootDir}}'
+df -hT
+df -hT / /opt /data "$HOME" "$(docker info --format '{{.DockerRootDir}}')" 2>/dev/null
 ls -ld /opt /data "$HOME" 2>/dev/null
 ss -ltn 2>/dev/null | grep -E ':26791\b' || true
-docker ps -a --format '{{.Names}} {{.Ports}}' 2>/dev/null | head -20
+docker ps -a --format '{{.Names}} | {{.Image}} | {{.Ports}}' | head -30
+docker inspect $(docker ps -aq | head -30) --format '{{.Name}} | {{range .Mounts}}{{.Type}}:{{.Source}} => {{.Destination}} {{end}} | compose_dir={{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null | head -40
+docker system df 2>/dev/null | head -20
 ```
 
-**推荐路径规则（把推荐理由讲给用户，不要照抄表格）：**
+**选择推荐目录的顺序（必须按这个来，最后把推荐结果和理由给用户）：**
 
-| 探测到的情况 | 推荐目录 | 理由 |
-| --- | --- | --- |
-| root，`/opt` 可写 | `/opt/zora-hub` | 系统服务常规位置，不在个人 home 下 |
-| 普通用户，`/data` 可写（例如 instabox 的 `/data/home/<user>`） | `/data/home/zora-hub` | 数据盘空间大，不需要提权 |
-| 普通用户且只有 home 可写 | `$HOME/zora-hub` | 用户自己能维护 |
-| 已存在本 Skill 装的 compose / `zorahub-app` 容器 | **沿用已有目录** | 避免装出第二套、数据割裂 |
+1. **先看其他 Docker 容器的数据在哪。** 看上面 `docker inspect` 的 `Mounts.Source`（host bind 路径 / volume 来源）和 `compose_dir`。如果别的容器已经把数据 / 项目放在某个大盘（如 `/data`、`/srv/docker`、`/mnt/data`），沿用这个约定，在同一挂载点下新建 zora-hub 专用目录（例如 `/data/.../zora-hub`）。不要用别的容器正在使用的目录，也不要修改它们。
+2. **没有其他容器可参考，就按 `df -hT` 的可用空间挑。** 选 **空闲空间相对最大、并且当前 SSH 用户有写权限** 的挂载点下的目录。例如 `/data` 可用 16G、`/` 只剩 2G，就推荐 `/data/.../zora-hub`，不要因为习惯而选 `/opt/zora-hub`。
+3. **权限把关**：目录不存在就用 `mkdir -p` 创建（创建失败就是没权限）；已有别的数据就换一个目录，不要覆盖。不要选 `/tmp`、`/run` 这类重启可能丢的位置。
+4. **同时看 Docker 数据根目录的空间**：`DockerRootDir`（通常是 `/var/lib/docker`）所在盘也要有空间（建议至少 1–2GB 以上）。SQLite 命名卷 `zorahub_zorahub_appdata` 实际落在 DockerRootDir 下，**不在** `INSTALL_DIR` 里。若 DockerRootDir 所在盘很小，提醒用户：可以把 compose 的 volume 改成大盘上的 bind 目录，或改 Docker data-root（先问用户，不要擅自改）。
+5. 如果已有本 Skill 装的 compose / `zorahub-app` 容器：沿用已有目录（升级），不要装第二套。
 
-- 目录不存在或为空就直接建；已有别的文件就换一个目录，不要覆盖。
-- 建议至少 **2GB** 可用磁盘。
+**兜底推荐（只用于还没探测到更好选择时）：** root 且 `/opt` 可写 → `/opt/zora-hub`；普通用户且有可写 `/data` → `/data/home/zora-hub`；只有 home 可写 → `$HOME/zora-hub`。但 **要先看磁盘空间，不要只凭「root 就放 /opt」**。
+
+- 可用空间建议至少 **2GB**。
 - 端口默认 26791；用 `ss -ltn` / `docker ps` 检查占用。占用就推荐 26792 往后空闲端口（或用户指定）。
 - 如果已有 zora-hub 的旧实例，先判断是不是升级；不要直接写文件覆盖。
 
 然后发一句带**明确推荐**的确认，例如：
 
-> “我推荐装到 `/opt/zora-hub`：你是 root，/opt 可写，剩余磁盘 10GB；端口 26791 空闲。管理员用 `admin`，密码我可以生成。可以按这个装吗？”
+> “我推荐装到 `/data/home/zora-hub`：这台机器 `/data` 还有 15GB，空间最大；已有几个 Docker 容器的数据也在 `/data` 下，当前用户有写权限；端口 26791 空闲。管理员用 `admin`，密码我可以生成。可以按这个装吗？”
+
 
 ### 第 3 步：检查 Docker；没有就征求同意再装
 
