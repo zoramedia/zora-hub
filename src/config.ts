@@ -4,8 +4,14 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 
 export const PORT = Number(process.env.PORT || 3000);
-export const DATABASE_URL = process.env.DATABASE_URL || "";
 export const DATA_DIR = path.resolve(process.env.HUB_DATA_DIR || "data");
+
+// SQLite database file. Defaults to <DATA_DIR>/zora-hub.sqlite (in Docker that is
+// /app/data/zora-hub.sqlite on the zorahub_appdata volume).
+export const DB_PATH = (() => {
+  const configured = (process.env.HUB_DB_PATH || "").trim();
+  return configured ? path.resolve(configured) : path.join(DATA_DIR, "zora-hub.sqlite");
+})();
 
 // Prefer an explicit CONFIG_ENCRYPTION_KEY (advanced deployment). If it is not
 // set, keep one auto-generated key in the persisted app data volume so that

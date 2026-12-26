@@ -2,6 +2,9 @@
   "name": "zora-hub",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/zoramedia/zora-hub.git"
@@ -18,12 +21,10 @@
   "dependencies": {
     "@fastify/formbody": "^8.0.2",
     "dotenv": "^16.4.7",
-    "fastify": "^5.2.0",
-    "pg": "^8.13.3"
+    "fastify": "^5.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "@types/pg": "^8.11.10",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

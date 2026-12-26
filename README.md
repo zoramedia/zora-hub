@@ -4,7 +4,7 @@
 
 Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webhook 收拢到一个自托管服务：Zora 只需一个地址和一个访问 Key，Hub 负责挑选上游、依次故障转移、并发聚合、记录调用。
 
-- 技术栈：Node.js 22 · TypeScript (ESM) · Fastify 5 · PostgreSQL 16
+- 技术栈：Node.js 22 · TypeScript (ESM) · Fastify 5 · SQLite（Node 内置 `node:sqlite`，无需外部数据库）
 - 中文管理后台：`/admin`，默认宿主机端口 `26791`
 - 一个统一访问 Key 覆盖模型、片源、TMDB API、Webhook 总线（TMDB 图片与 `/health` 免 Key）
 
@@ -25,33 +25,38 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 - **外部库 Webhook**：Emby / Jellyfin 调 `Library/Refresh`，Plex 按分库逐个刷新，自定义 Webhook 原样转发 `library.landed` JSON；所有启用目标并发调用，单目标失败不影响其它目标。
 - **管理后台与安全**：模型池、路由组、片源、TMDB 源、Webhooks、调用日志、设置一应俱全；敏感配置用 AES-256-GCM 加密入库，管理员密码 scrypt，会话 Cookie + CSRF。
 
-## 快速部署（Docker Compose）
+## 快速部署（Docker Compose，传统方式）
 
-要求：Docker Engine + Compose v2。默认直接使用 Docker Hub 镜像 **pengnanke/zora-hub:latest**。
+要求：Docker Engine + Compose v2。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
 
 ~~~bash
 git clone https://github.com/zoramedia/zora-hub.git
 cd zora-hub
 cp .env.example.simple .env
 # 只改 HUB_ADMIN_USERNAME 和 HUB_ADMIN_PASSWORD
-docker compose up -d
+docker compose up -d --build
 ~~~
 
 - 管理后台：http://<主机>:26791/login → /admin；健康检查：http://127.0.0.1:26791/health
 - 统一访问 Key 自动生成，登录后在「设置」页查看
-- 最简部署只需要改管理员账号密码；要自定义数据库账号密码等，改用 .env.example 复制为 .env 按注释修改；可改项见下方「配置项」
-- CONFIG_ENCRYPTION_KEY 留空即可：首次启动自动生成并保存到 zorahub_appdata 卷，重启继续使用
-- 数据卷：zorahub_zorahub_pgdata、zorahub_zorahub_appdata。不要执行 docker compose down -v
+- 最简部署只需要改管理员账号密码；更多可选项见 `.env.example` 与下方「配置项」
+- CONFIG_ENCRYPTION_KEY 留空即可：首次启动自动生成并保存到 `zorahub_appdata` 卷，重启继续使用
+- 数据卷：`zorahub_zorahub_appdata`（内为 `/app/data/zora-hub.sqlite` 和自动生成的加密密钥）。不要执行 `docker compose down -v`
+- 旧版 PostgreSQL 的 `DB_USER` / `DB_PASSWORD` / `DATABASE_URL` / `POSTGRES_*` 配置已废弃；旧 PG 数据不会自动导入新版 SQLite 库
 
 常用命令：
 
 ~~~bash
 docker compose logs -f app
-docker compose pull && docker compose up -d   # 更新 Docker Hub 镜像
-docker compose build                          # 本地改代码后构建同名本地镜像，再 docker compose up -d
+git pull --ff-only && docker compose up -d --build   # 更新代码并重建
+docker compose down                                  # 停止（保留数据卷）
 ~~~
 
-> DB_USER / DB_NAME / DB_PASSWORD / POSTGRES_HOST_AUTH_METHOD 只在**空数据卷首次初始化**时生效，已有数据后不要改；HUB_ADMIN_PASSWORD 只在首次创建管理员时生效。
+> `HUB_ADMIN_PASSWORD` 只在首次创建管理员时生效。
+
+### AI 交互式安装（Skill）
+
+不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，然后完成部署并验证。上面的 Docker Compose 传统方式仍然可用。
 
 ## 接入 Zora
 
@@ -77,10 +82,8 @@ docker compose build                          # 本地改代码后构建同名�
 | PUBLIC_BASE_URL | 空 | 对外地址前缀；留空按请求 Host 生成 |
 | HUB_ACCESS_KEY | 空 | 统一访问 Key；留空自动生成 zh_… |
 | CONFIG_ENCRYPTION_KEY | 首次启动自动生成 | 空时生成并保存到 HUB_DATA_DIR/config-encryption-key（Compose 挂载 zorahub_appdata）；已有数据后不要换 |
-| HUB_DATA_DIR | 工作目录下 data（容器内 /app/data） | 应用数据目录，保存自动生成的加密密钥 |
-| DB_USER / DB_NAME / DB_PASSWORD | zorahub / zorahub / 空 | 自定义内置 PostgreSQL 账号 / 库名 / 密码；仅首次初始化生效 |
-| POSTGRES_HOST_AUTH_METHOD | scram-sha-256 | .env.example 用 scram-sha-256（数据库密码）；.env.example.simple 用 trust（只允许 Docker 私有网络，5432 不对外） |
-| DATABASE_URL | 空 | 可选：显式 PostgreSQL 连接串（设置后覆盖 PG*） |
+| HUB_DATA_DIR | 工作目录下 data（容器内 /app/data） | 应用数据目录：SQLite 数据库文件、自动生成的加密密钥 |
+| HUB_DB_PATH | `HUB_DATA_DIR/zora-hub.sqlite` | 可选：自定义 SQLite 数据库文件路径（容器内默认 `/app/data/zora-hub.sqlite`） |
 | PORT | 3000 | 应用容器内监听端口 |
 
 ## 管理后台
@@ -131,20 +134,21 @@ docker compose build                          # 本地改代码后构建同名�
 - 访问 Key 形如 `zh_…`，在「设置」页可轮换；轮换后旧 Key 立即失效，需要同步更新 Zora。
 - 数据表：`hub_admins`、`hub_sessions`、`hub_settings`、`hub_groups`、`hub_models`、`hub_group_models`、`hub_sources`、`hub_subtitle_refs`、`hub_tmdb_sources`、`hub_webhook_targets`、`hub_logs`。
 - 日志表不会自动清理，后台只显示最近 150 条；日志不会主动写密码 / Key / Token，但会保存上游错误摘要，数据库仍应按敏感数据管理。
+- SQLite 数据库默认在 `zorahub_appdata` 卷的 `/app/data/zora-hub.sqlite`（WAL 模式）；请按敏感数据管理并定期备份该卷。
 
 ## 本地开发
 
-要求 Node.js 22+、npm、PostgreSQL 16（`docker-compose.yml` 的 `db` 没有向宿主机暴露 5432，需要自备 PostgreSQL，或临时给 `db` 加 `ports` 映射）。
+要求 Node.js 22.13+、npm（SQLite 由 Node 内置的 `node:sqlite` 提供，无需安装数据库）。
 
 ```bash
 npm install
-# 在 .env 中写 DATABASE_URL 和 HUB_ADMIN_PASSWORD；CONFIG_ENCRYPTION_KEY 可不填（自动生成到 ./data）
+# 在 .env 中写 HUB_ADMIN_PASSWORD；CONFIG_ENCRYPTION_KEY 可不填（自动生成到 ./data）
 npm run dev     # tsx src/server.ts，改代码后需重启
 npm run build   # tsc 编译到 dist/
 npm start       # node dist/server.js
 ```
 
-没有自动化测试脚本，`npm run build` 可作为类型检查。
+SQLite 数据库默认位于 `./data/zora-hub.sqlite`（可用 `HUB_DB_PATH` 覆盖）。`npm run build` 可作为类型检查。
 
 ```text
 src/

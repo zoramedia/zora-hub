@@ -136,7 +136,7 @@ fastify.post("/login", async (request, reply) => {
     return reply.code(401).type("text/html; charset=utf-8").send(view.loginPage("用户名或密码不正确"));
   }
   const sid = randomToken(32);
-  await query("INSERT INTO hub_sessions (id, admin_id, expires_at) VALUES ($1, $2, now() + interval '7 days')", [sid, admin.id]);
+  await query("INSERT INTO hub_sessions (id, admin_id, expires_at) VALUES ($1, $2, strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'))", [sid, admin.id]);
   setSessionCookie(reply, sid);
   return reply.redirect("/admin");
 });
@@ -150,11 +150,11 @@ fastify.post("/logout", async (request, reply) => {
 
 fastify.get("/admin", async (request, reply) => {
   const groups = await query<{ slug: string; name: string; enabled: boolean; model_count: string }>(
-    `SELECT g.slug, g.name, g.enabled, count(gm.model_id) FILTER (WHERE gm.enabled)::text AS model_count
+    `SELECT g.slug, g.name, g.enabled, count(gm.model_id) FILTER (WHERE gm.enabled) AS model_count
        FROM hub_groups g LEFT JOIN hub_group_models gm ON gm.group_id = g.id GROUP BY g.id ORDER BY g.id`,
   );
-  const models = await one<{ count: string }>("SELECT count(*)::text AS count FROM hub_models");
-  const sources = await one<{ total: string; enabled: string }>("SELECT count(*)::text AS total, count(*) FILTER (WHERE enabled)::text AS enabled FROM hub_sources");
+  const models = await one<{ count: number }>("SELECT count(*) AS count FROM hub_models");
+  const sources = await one<{ total: number; enabled: number }>("SELECT count(*) AS total, count(*) FILTER (WHERE enabled) AS enabled FROM hub_sources");
   const logs = await query<{ kind: string; ref: string; status: string; latency_ms: number; created_at: string }>("SELECT kind, ref, status, latency_ms, created_at FROM hub_logs ORDER BY id DESC LIMIT 12");
   return reply.type("text/html; charset=utf-8").send(view.layout("概览", "dashboard", view.dashboardPage({
     groups: groups.map((g) => ({ ...g, model_count: Number(g.model_count) })),
@@ -264,7 +264,7 @@ fastify.post("/admin/models/:id/delete", async (request, reply) => {
 // ---------- Groups ----------
 fastify.get("/admin/groups", async (request, reply) => {
   const groups = await query<{ id: number; slug: string; name: string; description: string; enabled: boolean; model_count: string }>(
-    `SELECT g.*, count(gm.model_id) FILTER (WHERE gm.enabled)::text AS model_count
+    `SELECT g.*, count(gm.model_id) FILTER (WHERE gm.enabled) AS model_count
        FROM hub_groups g LEFT JOIN hub_group_models gm ON gm.group_id = g.id GROUP BY g.id ORDER BY g.id`,
   );
   return reply.type("text/html; charset=utf-8").send(view.layout("路由组", "groups", view.groupsPage(groups.map((g) => ({ ...g, model_count: Number(g.model_count) })), request.hubSid || "", publicBase(request)), { admin: request.hubAdmin?.username, ...flashFromQuery(request) }));
@@ -316,7 +316,7 @@ fastify.post("/admin/groups/:id/models", async (request, reply) => {
   const modelId = Number(field(body, "model_id"));
   const group = await one<{ slug: string }>("SELECT slug FROM hub_groups WHERE id = $1", [id]);
   if (!group || !modelId) return redirect(reply, "/admin/groups", { err: "请选择模型" });
-  const max = await one<{ max: string }>("SELECT COALESCE(max(sort_order), -1)::text AS max FROM hub_group_models WHERE group_id = $1", [id]);
+  const max = await one<{ max: number }>("SELECT COALESCE(max(sort_order), -1) AS max FROM hub_group_models WHERE group_id = $1", [id]);
   await query(
     "INSERT INTO hub_group_models (group_id, model_id, sort_order, enabled) VALUES ($1,$2,$3,true) ON CONFLICT (group_id, model_id) DO UPDATE SET enabled = true",
     [id, modelId, Number(max?.max || -1) + 1],

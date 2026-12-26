@@ -104,7 +104,7 @@ async function markModelOk(row: GroupModelRow, latencyMs: number): Promise<void>
 async function markModelFailed(row: GroupModelRow, latencyMs: number, error: string): Promise<void> {
   try {
     await query(
-      "UPDATE hub_models SET last_status = 'failed', last_error = $2, last_latency_ms = $3, failure_count = failure_count + 1, cooldown_until = now() + make_interval(secs => LEAST(120, 15 * (failure_count + 1))), updated_at = now() WHERE id = $1",
+      "UPDATE hub_models SET last_status = 'failed', last_error = $2, last_latency_ms = $3, failure_count = failure_count + 1, cooldown_until = strftime('%Y-%m-%dT%H:%M:%fZ','now', printf('+%d seconds', MIN(120, 15 * (failure_count + 1)))), updated_at = now() WHERE id = $1",
       [row.id, error.slice(0, 500), Math.round(latencyMs)],
     );
   } catch { /* ignore */ }

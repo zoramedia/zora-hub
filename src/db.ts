@@ -1,72 +1,199 @@
-import pg from "pg";
-import { ADMIN_PASSWORD, ADMIN_USERNAME, DATABASE_URL, INITIAL_ACCESS_KEY } from "./config.js";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ADMIN_PASSWORD, ADMIN_USERNAME, DB_PATH, INITIAL_ACCESS_KEY } from "./config.js";
 import { decryptText, encryptText, hashPassword, randomToken } from "./crypto.js";
 
-export const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL, max: 10 }) : new pg.Pool({ max: 10 });
+// SQLite is built into Node (node:sqlite) — no native package, no extra service.
+// All timestamps are stored as ISO-8601 UTC strings so they sort correctly as TEXT
+// and parse with Date.parse() in gateway.ts.
+const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+const NOW_DEFAULT = "(" + NOW_SQL + ")";
 
-export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> {
-  const result = await pool.query<T>(text, params);
-  return result.rows;
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+export const sqlite = new DatabaseSync(DB_PATH);
+sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+
+type SqlParam = string | number | bigint | null | Uint8Array;
+
+function normalizeParam(value: unknown): SqlParam {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint" || value instanceof Uint8Array) return value;
+  throw new TypeError("Unsupported SQLite parameter type: " + Object.prototype.toString.call(value));
 }
 
-export async function one<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T | undefined> {
+// node:sqlite returns 0/1 for booleans. Keep the public row shape compatible with
+// the old pg types so templates and gateway code can keep treating them as booleans.
+const BOOLEAN_COLUMNS = new Set(["enabled", "kado_web_search", "has_secret"]);
+function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
+  for (const key of BOOLEAN_COLUMNS) {
+    if ((row[key] === 0 || row[key] === 1) && key in row) row[key] = row[key] === 1;
+  }
+  return row;
+}
+
+// The source keeps PostgreSQL-style $1 placeholders and now() calls for readability.
+// Translate them at the single boundary here: $N -> ? (in occurrence order) and now()
+// -> an ISO-8601 UTC SQLite expression.
+function prepareStatement(text: string, params: unknown[]): { sql: string; args: SqlParam[] } {
+  const args: SqlParam[] = [];
+  const sql = text
+    .replace(/\bnow\(\)/g, NOW_SQL)
+    .replace(/\$(\d+)/g, (_match, raw: string) => {
+      const index = Number(raw) - 1;
+      if (!Number.isInteger(index) || index < 0 || index >= params.length) throw new Error("Missing SQL parameter $" + raw);
+      args.push(normalizeParam(params[index]));
+      return "?";
+    });
+  return { sql, args };
+}
+
+export async function query<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
+  const { sql, args } = prepareStatement(text, params);
+  const statement = sqlite.prepare(sql);
+  const rows = statement.all(...args);
+  return rows.map((row) => normalizeRow(row as Record<string, unknown>)) as unknown as T[];
+}
+
+export async function one<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T | undefined> {
   const rows = await query<T>(text, params);
   return rows[0];
 }
 
 export async function initDb(): Promise<void> {
-  await pool.query(`
+  sqlite.exec(`
     CREATE TABLE IF NOT EXISTS hub_admins (
-      id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_sessions (
-      id TEXT PRIMARY KEY, admin_id BIGINT NOT NULL REFERENCES hub_admins(id) ON DELETE CASCADE, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id TEXT PRIMARY KEY,
+      admin_id INTEGER NOT NULL REFERENCES hub_admins(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
-    CREATE TABLE IF NOT EXISTS hub_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS hub_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
     CREATE TABLE IF NOT EXISTS hub_groups (
-      id BIGSERIAL PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT true,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_models (
-      id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api_key_enc TEXT, model_id TEXT NOT NULL, extra_headers TEXT,
-      enabled BOOLEAN NOT NULL DEFAULT true, timeout_ms INT NOT NULL DEFAULT 30000, last_status TEXT, last_error TEXT, last_latency_ms INT,
-      failure_count INT NOT NULL DEFAULT 0, cooldown_until TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      api_key_enc TEXT,
+      model_id TEXT NOT NULL,
+      extra_headers TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      timeout_ms INTEGER NOT NULL DEFAULT 30000,
+      last_status TEXT,
+      last_error TEXT,
+      last_latency_ms INTEGER,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      cooldown_until TEXT,
+      kind TEXT NOT NULL DEFAULT 'openai',
+      kado_identity TEXT,
+      kado_web_search INTEGER NOT NULL DEFAULT 0,
+      protocol TEXT NOT NULL DEFAULT 'openai',
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_group_models (
-      group_id BIGINT NOT NULL REFERENCES hub_groups(id) ON DELETE CASCADE, model_id BIGINT NOT NULL REFERENCES hub_models(id) ON DELETE CASCADE,
-      sort_order INT NOT NULL DEFAULT 0, enabled BOOLEAN NOT NULL DEFAULT true, PRIMARY KEY (group_id, model_id)
+      group_id INTEGER NOT NULL REFERENCES hub_groups(id) ON DELETE CASCADE,
+      model_id INTEGER NOT NULL REFERENCES hub_models(id) ON DELETE CASCADE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (group_id, model_id)
     );
     CREATE TABLE IF NOT EXISTS hub_sources (
-      id BIGSERIAL PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, base_url TEXT NOT NULL, credentials_enc TEXT,
-      enabled BOOLEAN NOT NULL DEFAULT true, timeout_ms INT NOT NULL DEFAULT 20000, max_results INT NOT NULL DEFAULT 100, sort_order INT NOT NULL DEFAULT 0,
-      capabilities TEXT, last_status TEXT, last_error TEXT, last_latency_ms INT, last_checked_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      credentials_enc TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      timeout_ms INTEGER NOT NULL DEFAULT 20000,
+      max_results INTEGER NOT NULL DEFAULT 100,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      capabilities TEXT,
+      last_status TEXT,
+      last_error TEXT,
+      last_latency_ms INTEGER,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_subtitle_refs (
-      id BIGSERIAL PRIMARY KEY, source_id BIGINT NOT NULL REFERENCES hub_sources(id) ON DELETE CASCADE, ref TEXT UNIQUE NOT NULL, upstream_ref TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_id INTEGER NOT NULL REFERENCES hub_sources(id) ON DELETE CASCADE,
+      ref TEXT UNIQUE NOT NULL,
+      upstream_ref TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_tmdb_sources (
-      id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, credential_type TEXT NOT NULL DEFAULT 'none',
-      secret_enc TEXT, enabled BOOLEAN NOT NULL DEFAULT true, timeout_ms INT NOT NULL DEFAULT 5000, sort_order INT NOT NULL DEFAULT 0,
-      last_status TEXT, last_error TEXT, last_latency_ms INT, last_checked_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      image_base_url TEXT,
+      credential_type TEXT NOT NULL DEFAULT 'none',
+      secret_enc TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      timeout_ms INTEGER NOT NULL DEFAULT 5000,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      last_status TEXT,
+      last_error TEXT,
+      last_latency_ms INTEGER,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
-    ALTER TABLE hub_tmdb_sources ADD COLUMN IF NOT EXISTS image_base_url TEXT;
     CREATE TABLE IF NOT EXISTS hub_webhook_targets (
-      id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, base_url TEXT NOT NULL, secret_enc TEXT,
-      enabled BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      secret_enc TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE TABLE IF NOT EXISTS hub_logs (
-      id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, ref TEXT, status TEXT, latency_ms INT, detail TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      ref TEXT,
+      status TEXT,
+      latency_ms INTEGER,
+      detail TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
     CREATE INDEX IF NOT EXISTS hub_logs_created_idx ON hub_logs(created_at DESC);
-    ALTER TABLE hub_models ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'openai';
-    ALTER TABLE hub_models ADD COLUMN IF NOT EXISTS kado_identity TEXT;
-    ALTER TABLE hub_models ADD COLUMN IF NOT EXISTS kado_web_search BOOLEAN NOT NULL DEFAULT false;
-    ALTER TABLE hub_models ADD COLUMN IF NOT EXISTS protocol TEXT NOT NULL DEFAULT 'openai';
   `);
-  const admins = await query<{ count: string }>("SELECT count(*)::text AS count FROM hub_admins");
-  if (admins[0]?.count === "0") {
+
+  // Small forward-compatible migration for SQLite databases created by earlier builds.
+  const modelColumns = new Set((sqlite.prepare("PRAGMA table_info(hub_models)").all() as { name: string }[]).map((c) => c.name));
+  if (!modelColumns.has("kind")) sqlite.exec("ALTER TABLE hub_models ADD COLUMN kind TEXT NOT NULL DEFAULT 'openai'");
+  if (!modelColumns.has("kado_identity")) sqlite.exec("ALTER TABLE hub_models ADD COLUMN kado_identity TEXT");
+  if (!modelColumns.has("kado_web_search")) sqlite.exec("ALTER TABLE hub_models ADD COLUMN kado_web_search INTEGER NOT NULL DEFAULT 0");
+  if (!modelColumns.has("protocol")) sqlite.exec("ALTER TABLE hub_models ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai'");
+  const tmdbColumns = new Set((sqlite.prepare("PRAGMA table_info(hub_tmdb_sources)").all() as { name: string }[]).map((c) => c.name));
+  if (!tmdbColumns.has("image_base_url")) sqlite.exec("ALTER TABLE hub_tmdb_sources ADD COLUMN image_base_url TEXT");
+
+  const admins = await query<{ count: number }>("SELECT count(*) AS count FROM hub_admins");
+  if (Number(admins[0]?.count ?? 0) === 0) {
     if (!ADMIN_PASSWORD) throw new Error("HUB_ADMIN_PASSWORD is required for first start");
     await query("INSERT INTO hub_admins (username, password_hash) VALUES ($1, $2)", [ADMIN_USERNAME, hashPassword(ADMIN_PASSWORD)]);
     console.log("[hub] seeded admin user:", ADMIN_USERNAME);
@@ -83,8 +210,8 @@ export async function initDb(): Promise<void> {
     await query("UPDATE hub_models SET kind = 'custom' WHERE kind = 'openai'");
     await setSetting("migration.llm_provider_presets_v1", "1");
   }
-  const groups = await query<{ count: string }>("SELECT count(*)::text AS count FROM hub_groups");
-  if (groups[0]?.count === "0") {
+  const groups = await query<{ count: number }>("SELECT count(*) AS count FROM hub_groups");
+  if (Number(groups[0]?.count ?? 0) === 0) {
     await query("INSERT INTO hub_groups (slug, name, description) VALUES ('v1', '默认组', 'Zora 主模型组，组内按顺序故障切换'), ('v2', '备用组', '第二模型组')");
   }
 }
