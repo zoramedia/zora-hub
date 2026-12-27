@@ -69,7 +69,7 @@ docker compose down                           # 停止（保留数据卷）
 bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
 ```
 
-脚本会检查 Linux amd64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
+脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
 
 ## 接入 Zora
 

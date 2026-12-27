@@ -39,7 +39,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'HELP'
 Zora 一键安装脚本（远程镜像版）
 用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
-会自动检查 Linux amd64 + Docker，问你是否一起安装 Zora Hub 聚合网关（推荐），并引导配置聚合网关。
+会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐），并引导配置聚合网关。
 无交互时可用 ZORA_INSTALL_HUB=1|0、ZORA_INSTALL_DIR、ZORA_WEB_PORT、ZORA_ACCESS_PASSWORD 等环境变量。
 HELP
   exit 0
@@ -140,8 +140,8 @@ section "1/5 检查运行环境"
 [ "$(uname -s)" = "Linux" ] || fail "此脚本只支持 Linux + Docker（NAS 也算）。"
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64|amd64) ok "系统：Linux / $ARCH" ;;
-  *) fail "当前远程镜像只发布 linux/amd64；你的架构是 $ARCH，暂不支持。" ;;
+  x86_64|amd64|aarch64|arm64) ok "系统：Linux / $ARCH" ;;
+  *) fail "当前远程镜像只支持 linux/amd64 和 linux/arm64（arm64/v8）；你的架构是 $ARCH，暂不支持。" ;;
 esac
 
 if ! have docker; then

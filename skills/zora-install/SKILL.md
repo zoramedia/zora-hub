@@ -31,7 +31,7 @@ description: >-
 | `postgres` | `postgres:16-alpine` | Zora 数据库；不映射宿主机端口 |
 | `updater` | `pengnanke/zora-media-updater:latest` | 一键更新助手，以及远程访问等辅助功能；不映射宿主机端口。它挂载 `docker.sock`、安装目录和 `updater-state` 卷 |
 
-- 远程镜像目前只发布 **linux/amd64**（2026-12-27 核实）；`uname -m` 必须是 `x86_64` / amd64。ARM 主机会报 `no matching manifest for linux/arm64`，要如实告诉用户不支持，不要改成源码构建。
+- 远程镜像同时发布 **linux/amd64** 和 **linux/arm64**（2026-12-27 核实）；`uname -m` 为 `x86_64` / `amd64` 或 `aarch64` / `arm64` 都可用。ARMv7（`armv7l`）不支持，要如实告诉用户，不要改成源码构建。
 - 可选 **Zora Hub**：独立安装，默认镜像 `pengnanke/zora-hub:latest`，宿主机默认端口 **26791**，单容器 + SQLite，数据卷 `zorahub_zorahub_appdata`。本次 Skill 会问用户是否一起装（**推荐**）；不装 Hub 时 Zora 本机配置照常可用。
 - 数据卷（项目名 `zora`）：`zora_pgdata`（Postgres）、`zora_zora-data`（应用数据，容器内 `/app/data`）、`zora_updater-state`（更新状态）。不要随手 `docker compose down -v`。
 
@@ -110,7 +110,7 @@ docker system df 2>/dev/null | head -20
 **判定环境：**
 
 - 如果用户是本机：直接在本机执行这些探测命令，不用 SSH。先确认 `uname -s` 是 Linux。不是 Linux 就告诉用户本 Skill 只支持 Linux + Docker；不要硬装。
-- **架构门槛**：`uname -m` 必须是 `x86_64`（amd64）。`aarch64`、`armv7l` 等直接停下，告诉用户现在只提供 linux/amd64 远程镜像。
+- **架构门槛**：`uname -m` 必须是 `x86_64` / `amd64` 或 `aarch64` / `arm64`（arm64/v8）。`armv7l` 等其他架构直接停下，告诉用户目前只支持 linux/amd64 和 linux/arm64 远程镜像。
 - 需要 Docker Engine + Docker Compose v2。若输出里没有 `docker` 或 `docker compose`，或 daemon 没跑，先按下面的「Docker 缺失」处理，用户同意后再装。
 - 若 `docker` 报 permission denied：后续改成 `sudo docker compose ...` / `sudo docker ...`。
 
@@ -663,7 +663,7 @@ ls -lh backups/
 ## 常见问题
 
 - **镜像拉不下来 / manifest unknown / timeout**：不要直接放弃，按第 5.4 步的 `pull_image` 换多个镜像源重试（每个源最多 3 次，成功就 `docker tag` 回原 tag），再 `docker compose up -d --pull never`。全部失败才问用户要镜像源 / 代理。不要改 compose 的 image 名，不要改源码构建。
-- **`no matching manifest for linux/arm64`**：当前远程镜像是 linux/amd64，告诉用户需要 x86_64 Docker 主机，不要用源码构建绕过。
+- **`no matching manifest for linux/arm64`**：确认宿主是 linux/amd64 或 linux/arm64（arm64/v8）；ARMv7（`armv7l`）不支持，换 64 位 ARM 主机或 x86_64 主机，不要改成源码构建。
 - **`HUB_ADMIN_PASSWORD` 报错 / 容器退出**：Hub 的 `.env` 没写或 compose 没读到；写好后 `docker compose up -d`。
 - **端口已占用**：改 `.env` 的 `WEB_PORT`（或 `HUB_PORT`）后 `docker compose up -d`。两个端口不要相同。
 - **Zora `/api/health` 返回 503 `degraded`**：先看 `docker compose ps -a` 与 `docker compose logs --tail=150 web postgres`；通常是 Postgres 还没 healthy、镜像拉错或 `ZORA_POSTGRES_URL` 被覆盖。等数据库通过健康检查再试。
