@@ -1,17 +1,19 @@
 ---
 name: zora-hub-install
-description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码。镜像拉取失败会换多个镜像源重试，成功后打回原 tag 再部署。SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选（也可以自己写路径）。触发关键词「部署」：用户说“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”时就要调用此 Skill；说“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时也使用。
+description: 以问答方式帮用户在自己的机器或 Linux 服务器上安装、升级 Zora Hub（SQLite 单容器，默认端口 26791）。本 Skill 自带 docker-compose.yml 和 .env 默认模板，不需要 git clone、不需要下载源码。镜像拉取失败会换多个镜像源重试，成功后打回原 tag 再部署。SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选（也可以自己写路径）。触发关键词：用户说“部署 zora-hub”“部署 Zora Hub”“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”，或给出本文件/链接并要求照做时使用。要安装 Zora 本身（包括安装时选择一并安装 Hub）请用 zora-install skill，不要用本文件。
 ---
 
 # 给用户安装 Zora Hub
 
-> **调用条件**：用户只要说出关键词「部署」（例如“部署”“部署 zora-hub”“帮我部署”“部署到我的服务器”），就应加载并执行本 Skill：按本文流程先问部署目标与 SSH 账号密码，不要跳过。
+> **调用条件**：用户要安装或部署的是 **Zora Hub**（例如“部署 zora-hub”“帮我装 Zora Hub”“把 Zora Hub 装到服务器上”），或给出本文件/链接并要求照做时，就加载并执行本 Skill。用户要安装的是 **Zora 本身**（包括“安装 Zora 时顺便装 Hub”）时，改用 `zora-install` skill；它会在安装 Zora 时先问是否一起安装 Hub，并已内置完整的 Hub 安装步骤。
 
 你负责把 Zora Hub 装起来：**先一项一项问清 SSH 信息（host → 端口 → 用户名 → 密码或其他登录方式）**，连上探测后给用户带品牌标注的部署路径编号菜单选择，再按对话答案修改本文自带的 Docker Compose / `.env` 默认模板，写文件、启动、验证。全程用用户的语言，默认中文。
 
 **安装只需要两个文件：`docker-compose.yml` 和 `.env`。** 不需要 `git clone`、不需要下载源码、不需要 Node/PostgreSQL，也不需要 `docker compose build`；直接用 Docker Hub 镜像 `pengnanke/zora-hub:latest`。
 
 Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚合网关。单容器 + SQLite，默认宿主机端口 **26791**，数据在 Docker 卷 `zorahub_zorahub_appdata` 的 `/app/data/zora-hub.sqlite`。
+
+> 要安装的是 Zora 本身？请用同仓库的 [`zora-install`](../zora-install/SKILL.md)：它会先问是否一并安装 Zora Hub（推荐），并包含下面这套 Hub 安装与验证步骤。本文件用于单独安装 / 升级 Zora Hub。
 
 仓库（只供参考，安装时不用访问）：https://github.com/zoramedia/zora-hub
 

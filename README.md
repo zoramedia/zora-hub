@@ -59,20 +59,30 @@ docker compose down                           # 停止（保留数据卷）
 
 不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。这个 Skill 自带 `docker-compose.yml` 和 `.env` 默认模板：AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，按对话答案改好模板后直接拉 Docker Hub 镜像启动并验证——**不需要 clone 代码或本地构建**。上面的 Docker Compose 传统方式仍然可用。
 
+要安装 Zora 本身？把 [`skills/zora-install/SKILL.md`](./skills/zora-install/SKILL.md) 交给 AI，说「按这个 skill 安装 Zora」。它不需要源码，纯拉取远程镜像；安装时会先问是否一并安装 Zora Hub（推荐），装完还会说明如何配置 Zora「设置 → 聚合网关」。
+
+### 脚本一键安装（第二种方式）
+
+不想经过 AI，也可以直接在 Linux 服务器终端运行：
+
+```bash
+bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
+```
+
+脚本会检查 Linux amd64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
+
 ## 接入 Zora
 
-在 Zora「设置 → 聚合网关」填 Hub Base URL 和统一访问 Key，按需开启模型 / 片源 / TMDB；连接失败会回退 Zora 本机配置。
+在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径，按需勾选模型 / 片源 / TMDB 优先走 Hub；连接失败会回退 Zora 本机配置。
 
 | Zora 侧设置 | 填写内容 |
 | --- | --- |
-| 聚合网关 → Hub Base URL | `http://<hub-host>:26791/v1`（或 `/v2`、`/v3`… 对应不同路由组） |
-| 模型选择 → Model ID | `auto`（请求里的 `model` 会被忽略） |
-| 片源 → 连接服务 | `http://<hub-host>:26791/connector` |
-| TMDB API 地址 | `http://<hub-host>:26791/3` |
-| TMDB 图片地址 | `http://<hub-host>:26791/img/t/p` |
-| 外部库 Webhook 总线 | `http://<hub-host>:26791/webhook/library-landed` |
+| 聚合网关 → Hub 地址 | `http://<hub-host>:26791`（**根地址，不要带 `/v1` 或 `/connector`**；Hub 与 Zora 同机时填 `http://host.docker.internal:26791`） |
+| 统一访问 Key | Hub 管理后台 →「设置」页查看；模型、片源、TMDB API、Webhook 共用 |
+| 模型组路径 | `v1`（或 `v2`、`v3`… 对应的路由组名，不带斜杠；Model ID 自动使用 `auto`） |
+| Hub 超时 | 默认 `15000`；填完点「保存」→「测试连接」 |
 
-以上主机端口换成 Hub 实际可访问的地址。访问 Key 填 Hub「设置」页的统一访问 Key，模型、片源、TMDB API、Webhook 总线共用。
+Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`、`/3`、`/img/t/p` 与 `/webhook/library-landed`。先把 Hub 的模型池 / 路由组、片源、TMDB 源配好再测试。
 
 ## 配置项
 
