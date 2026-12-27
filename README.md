@@ -71,6 +71,44 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 
 脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
 
+## 多架构镜像（amd64 / arm64）
+
+`pengnanke/zora-media-web:latest`、`pengnanke/zora-media-updater:latest`、`pengnanke/zora-hub:latest` 都同时发布 `linux/amd64` 和 `linux/arm64`（arm64/v8）。一键脚本支持 `x86_64` / `amd64` / `aarch64` / `arm64` 主机；`armv7l` 等 32 位 ARM 不支持。
+
+维护者在 amd64 主机上重建多架构镜像时，先用 QEMU 注册 arm64 binfmt（一次即可），并创建 `docker-container` 驱动的 Buildx builder：
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt --install arm64
+docker buildx create --name zora-multi --driver docker-container --use --bootstrap
+docker buildx inspect zora-multi   # Platforms 应包含 linux/amd64 和 linux/arm64
+```
+
+Web 与 updater（在 Zora 镜像源码目录；先 `docker login`）：
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg IMAGE_TAG=latest --build-arg GIT_SHA=<当前提交SHA> \
+  --build-arg DOCKER_MIRROR=docker.1ms.run \
+  -t pengnanke/zora-media-web:latest --push .
+
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -f updater/Dockerfile --build-arg DOCKER_MIRROR=docker.1ms.run \
+  -t pengnanke/zora-media-updater:latest --push updater
+```
+
+Zora Hub（本仓库）：
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t pengnanke/zora-hub:latest --push .
+```
+
+- 多平台构建并推送要用 `docker-container` 等支持多架构 manifest 的 builder，并加 `--push`；默认 `docker` 驱动的 builder 只适合本机单架构。
+- 建议先用临时 tag 验证；确认没问题后再更新 `latest`。用 `docker buildx imagetools inspect <image>:latest` 查看，`Platform` 必须同时有 `linux/amd64` 和 `linux/arm64`。
+- 只补 ARM64 时，可先 `--platform linux/arm64 -t <repo>:arm64-test --push`，再用 `docker buildx imagetools create` 把原 amd64 manifest 和新 arm64 manifest 合成新的 `latest`；完成后删除临时 tag。
+- QEMU 下 `npm ci` 和 Next.js 构建较慢、占磁盘（4 核 8GB 机器约半小时），构建前确认 Docker 数据盘空间充足；ARM 原生机器会快很多。
+- 2026-12-28：三个 `latest` 均已包含 amd64 + arm64；web digest `sha256:011d9580d030a21228cb0e9ab10b751f6c6ed292aeca22361aa10eb6521faa0a`，updater digest `sha256:f2d71d2a1db9a01ff8e8aaf6dcc6213238774df9441fffe0eefa68b20d5cd26d`，hub digest `sha256:eaa7a3ae1231ea6e4450fc28eb5248afc67939e927fca25edbbbe87962df803b`。
+
 ## 接入 Zora
 
 在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径，按需勾选模型 / 片源 / TMDB 优先走 Hub；连接失败会回退 Zora 本机配置。
