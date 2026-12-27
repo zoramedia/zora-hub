@@ -360,8 +360,6 @@ services:
     env_file:
       - path: .env
         required: false
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - updater-state:/updater-state:ro
       - zora-data:/app/data
@@ -569,23 +567,29 @@ EOF
 fi
 
 section "安装完成"
-printf '\n%s✅ Zora 已安装成功%s\n' "$C_GREEN" "$C_RESET"
+
+REPORT_FILE="$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt"
+{
 cat <<EOF
-  Zora 地址：http://<服务器IP>:$WEB_PORT/    （本机：http://127.0.0.1:$WEB_PORT/）
-  Zora 访问密码：$ZORA_ACCESS_PASSWORD
-  Zora 部署目录：$INSTALL_DIR
-  数据卷：zora_pgdata · zora_zora-data · zora_updater-state
-  查看日志：cd "$INSTALL_DIR" && docker compose logs -f web
+==============================================================
+Zora 安装完成
+==============================================================
+
+Zora 地址：http://<服务器IP>:$WEB_PORT/    （本机：http://127.0.0.1:$WEB_PORT/）
+Zora 访问密码：$ZORA_ACCESS_PASSWORD
+Zora 部署目录：$INSTALL_DIR
+数据卷：zora_pgdata · zora_zora-data · zora_updater-state
+查看日志：cd "$INSTALL_DIR" && docker compose logs -f web
 EOF
 
 if [ "$INSTALL_HUB" = "1" ]; then
-  cat <<EOF
+cat <<EOF
 
-  Zora Hub 管理后台：http://<服务器IP>:$HUB_PORT/login
-  Zora Hub 管理员：$HUB_ADMIN_USERNAME / $HUB_ADMIN_PASSWORD
-  Zora Hub 部署目录：$HUB_INSTALL_DIR
-  数据卷：zorahub_zorahub_appdata · SQLite：/app/data/zora-hub.sqlite
-  统一访问 Key：登录 Hub 后台 →「设置」页查看并复制（zh_ 开头）
+Zora Hub 管理后台：http://<服务器IP>:$HUB_PORT/login
+Zora Hub 管理员：$HUB_ADMIN_USERNAME / $HUB_ADMIN_PASSWORD
+Zora Hub 部署目录：$HUB_INSTALL_DIR
+数据卷：zorahub_zorahub_appdata · SQLite：/app/data/zora-hub.sqlite
+统一访问 Key：登录 Hub 后台 →「设置」页查看并复制（zh_ 开头）
 EOF
 fi
 
@@ -594,17 +598,14 @@ cat <<EOF
 ================ 配置聚合网关（安装完成后必做） ================
 1. 打开 Zora →「设置 → 聚合网关」：
    http://<服务器IP>:$WEB_PORT/settings?tab=hub
-2. Hub 地址：
 EOF
 if [ "$INSTALL_HUB" = "1" ]; then
-  printf '   http://host.docker.internal:%s\n' "$HUB_PORT"
-  printf '   同一台服务器推荐这个地址；测试不通就改 http://<服务器局域网IP>:%s。\n' "$HUB_PORT"
+  printf '2. Hub 地址：http://<服务器局域网IP>:%s\n' "$HUB_PORT"
 else
-  printf '   Hub 与 Zora 同机时用 http://host.docker.internal:<HUB_PORT>；\n'
-  printf '   否则用 http://<Hub主机IP或域名>:<HUB_PORT>。\n'
+  printf '2. Hub 地址：http://<服务器局域网IP>:<HUB_PORT>\n'
 fi
 cat <<'EOF'
-   Hub 地址只填根地址，不要带 /v1 或 /connector；不要填 127.0.0.1 或 localhost。
+   （把 <服务器局域网IP> 换成这台服务器的局域网 IP；只填根地址，不要带 /v1、/v2 或 /connector。）
 3. 统一访问 Key：填 Hub 后台「设置」页里的统一访问 Key（zh_ 开头）。
 4. 模型组路径填 v1（或你在 Hub 里的路由组名）；Hub 超时保持 15000。
 5. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」
@@ -618,11 +619,19 @@ EOF
 if [ "$INSTALL_HUB" != "1" ]; then
   echo "   （这次未安装 Zora Hub；先装好 Hub，并配置它的模型组、片源和 TMDB 源后再填。）"
 fi
-cat <<'EOF'
+cat <<EOF
 
 后续常用：
-  cd <Zora部署目录> && docker compose logs -f web
-  cd <Zora部署目录> && docker compose ps -a
+  cd "$INSTALL_DIR" && docker compose logs -f web
+  cd "$INSTALL_DIR" && docker compose ps -a
   （不要执行 docker compose down -v，它会删数据卷。）
 ==============================================================
+安装信息已保存：$REPORT_FILE
+（这个文件含访问密码，请妥善保管，不要公开分享。）
 EOF
+} > "$REPORT_FILE"
+chmod 600 "$REPORT_FILE" 2>/dev/null || true
+
+printf '\n%s✅ Zora 已安装成功%s\n' "$C_GREEN" "$C_RESET"
+cat "$REPORT_FILE"
+printf '\n%s完整安装信息和聚合网关配置已保存到：%s%s\n' "$C_BOLD" "$REPORT_FILE" "$C_RESET"

@@ -263,8 +263,6 @@ services:
     env_file:
       - path: .env
         required: false
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - updater-state:/updater-state:ro
       - zora-data:/app/data
@@ -302,7 +300,7 @@ volumes:
   zora-data:
 ```
 
-说明：`image: ${ZORA_WEB_IMAGE:-...}` 必须保留这个变量写法——一键更新助手会改写 `.env` 的 `ZORA_WEB_IMAGE` 并只重建 `web`。`extra_hosts` 让同机的 Zora 容器能用 `host.docker.internal` 访问 Zora Hub；`updater` 挂载 `/var/run/docker.sock` 和当前目录，不映射宿主机端口。
+说明：`image: ${ZORA_WEB_IMAGE:-...}` 必须保留这个变量写法——一键更新助手会改写 `.env` 的 `ZORA_WEB_IMAGE` 并只重建 `web`。`updater` 挂载 `/var/run/docker.sock` 和当前目录，不映射宿主机端口。
 
 ### 5.3 默认 .env（写出后按对话答案改端口）
 
@@ -564,10 +562,12 @@ docker compose exec -T app ls -l /app/data/zora-hub.sqlite
 
 前面的验证全部通过后，给用户一条简短汇总。**无论用户有没有选安装 Hub，都必须把「如何配置聚合网关」讲清楚**，不能只说“装好了”。
 
+如果用户用同一仓库的 `install.sh` 安装，脚本会把完整安装摘要写入 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`（含访问密码和聚合网关配置）；在最终回复中告知用户该文件路径。
+
 ### 聚合网关配置（必发，按用户选择套用对应模板）
 
 - **入口**：Zora → 「设置 → 聚合网关」，也可以直达 `http://<主机>:<WEB_PORT>/settings?tab=hub`。只有站点所有者可以保存。
-- **Hub 地址**：填 **Hub 根地址**，**不要带 `/v1`、`/v2`、`/connector` 或 `/3`**，Zora 界面会自己拼接。Hub 和 Zora 在同一台服务器时，推荐 `http://host.docker.internal:<HUB_PORT>`（本 Skill 的 compose 已给 web 加 `extra_hosts: host.docker.internal:host-gateway`）。**不要填 `http://127.0.0.1:<HUB_PORT>` 或 `localhost`**——填的是 Zora 容器里要访问的地址，容器的 127.0.0.1 是它自己，不是宿主机。若 `host.docker.internal` 不通，改填 `http://<服务器局域网IP>:<HUB_PORT>`。Hub 在另一台机器时填 `http://<Hub主机IP或域名>:<HUB_PORT>`（或填 Hub 起的 HTTPS 反代地址，不要带尾部斜杠）。
+- **Hub 地址**：填 **`http://<服务器局域网IP>:<HUB_PORT>`**（把 `<服务器局域网IP>` 换成这台服务器的局域网 IP，端口填 Hub 实际端口）——这就是 Zora 容器要访问的地址。填 **Hub 根地址**，**不要带 `/v1`、`/v2`、`/connector` 或 `/3`**，Zora 界面会自己拼接。**不要填 `http://127.0.0.1:<HUB_PORT>` 或 `localhost`**；Hub 在另一台机器时填那台机器的 IP 或域名（或 Hub 的 HTTPS 反代地址，不要带尾部斜杠）。
 - **统一访问 Key**：登录 Hub 管理后台 → 「设置」（`/admin/settings`）→ 「统一访问 Key」点“显示/复制”。统一访问 Key 以 `zh_` 开头，模型、片源、TMDB API、Webhook 共用一个。**不要把它打印在公开日志 / 最终报告里**，只告诉用户去哪里复制。
 - **模型组路径**：默认 `v1`；用户建了其他路由组就填那个组名（例如 `v2`），不要带斜杠。勾选「模型优先走 Hub」后，Zora 会自动用 `{Hub地址}/{模型组路径}` 作为模型接口，并把 Model ID 自动设为 `auto`；不需要把 Zora 的主模型改成手动 `auto`，本机模型配置会保留为回退。
 - **Hub 超时**：保持默认 `15000` 毫秒即可。
@@ -587,6 +587,7 @@ Zora
 - 安装目录：<INSTALL_DIR>
 - 数据卷：zora_pgdata、zora_zora-data、zora_updater-state
 - 日志：cd <INSTALL_DIR> && docker compose logs -f web
+- 安装信息文件：<INSTALL_DIR>/ZORA-INSTALL-GUIDE.txt（含访问密码，请妥善保管）
 
 Zora Hub 聚合网关
 - 管理后台：http://<主机IP或域名>:<HUB_PORT>/login
@@ -596,7 +597,7 @@ Zora Hub 聚合网关
 - 日志：cd <HUB_INSTALL_DIR> && docker compose logs -f app
 
 现在配置聚合网关（Zora → 设置 → 聚合网关，或 http://<主机>:<WEB_PORT>/settings?tab=hub）
-1. Hub 地址填：http://host.docker.internal:<HUB_PORT>（同一台服务器推荐）。只填根地址，不要带 /v1 或 /connector，也不要填 127.0.0.1；若测试不通就改 http://<服务器局域网IP>:<HUB_PORT>。
+1. Hub 地址填：http://<服务器局域网IP>:<HUB_PORT>。把 <服务器局域网IP> 换成这台服务器的局域网 IP；只填根地址，不要带 /v1 或 /connector，也不要填 127.0.0.1。
 2. 统一访问 Key：填 Hub 后台「设置」页里的 Key（zh_ 开头）。
 3. 模型组路径：v1（按 Hub 里的路由组改）；Hub 超时保持 15000。
 4. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」→ 点「保存」→ 点「测试连接」。
@@ -614,10 +615,11 @@ Zora 已安装成功 ✅
 - 安装目录：<INSTALL_DIR>
 - 数据卷：zora_pgdata、zora_zora-data、zora_updater-state
 - 日志：cd <INSTALL_DIR> && docker compose logs -f web
+- 安装信息文件：<INSTALL_DIR>/ZORA-INSTALL-GUIDE.txt（含访问密码，请妥善保管）
 
 聚合网关配置（这次未安装 Zora Hub，不配也不影响 Zora 正常使用）
 以后想用聚合网关，可以先让我按 zora-hub-install 安装 Zora Hub，或在装好 Hub 后到 Zora「设置 → 聚合网关」填写：
-1. Hub 地址：http://<Hub主机IP或域名>:<HUB_PORT>（Hub 与 Zora 同机时用 http://host.docker.internal:<HUB_PORT>）。只填根地址，不要带 /v1 或 /connector，不要填 127.0.0.1。
+1. Hub 地址：http://<服务器局域网IP>:<HUB_PORT>。把 <服务器局域网IP> 换成这台服务器的局域网 IP；只填根地址，不要带 /v1 或 /connector，也不要填 127.0.0.1。
 2. 统一访问 Key：Hub 管理后台 →「设置」页查看并复制（zh_ 开头）。
 3. 模型组路径：v1（按 Hub 路由组改）；Hub 超时保持 15000。
 4. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」→ 保存 → 测试连接。
@@ -668,7 +670,7 @@ ls -lh backups/
 - **访问密码怎么改 / 登录不了**：首次设密 API 只从服务器本机 `127.0.0.1` 调用；已有密码后它不接受匿名修改。`ZORA_ACCESS_PASSWORD` 只存在数据库中，不要写 env；需要时先备份并经用户确认，再执行 `docker compose exec -T web node scripts/reset-password.mjs`（不带参数会随机生成并打印一次新密码；这是账号密码，不是首次设密 API），不要擅自清库。
 - **`updater` 日志里的 `fatal: not a git repository`**：纯镜像安装没有 `.git`，这是它探测源码提交号的无害日志，不影响更新或运行。
 - **软件更新页显示“无法确认当前版本” / 没有“立即更新到 latest”**：先执行第 5.5 步写入 `current-web-digest` 的命令，再登录后点「检查更新」；若仍查不到，用手动升级。
-- **聚合网关“测试连接”失败**：确认 Hub 地址是根地址（不要 `/v1`、`/connector`），同机填 `http://host.docker.internal:<HUB_PORT>`（不要 127.0.0.1），并先在 Hub 后台添加并启用模型组 `v1` 的模型、至少一个片源、至少一个 TMDB 源。
+- **聚合网关“测试连接”失败**：确认 Hub 地址填的是 `http://<服务器局域网IP>:<HUB_PORT>`（不要 `/v1`、`/connector`，也不要 127.0.0.1），并先在 Hub 后台添加并启用模型组 `v1` 的模型、至少一个片源、至少一个 TMDB 源。
 - **数据在哪里**：`zora_pgdata`（Postgres）、`zora_zora-data`（容器 `/app/data`）、`zora_updater-state`（更新状态）；Hub 在 `zorahub_zorahub_appdata` 卷的 `/app/data/zora-hub.sqlite`。不要 `docker compose down -v`。
 - **一键更新 / 软件更新入口为何需要 `updater` 和 Docker socket**：它负责拉新镜像、备份数据库、替换 web 并回滚；`updater` 只在 compose 内网，不对外暴露端口。
 - **想从源码构建**：本 Skill 明确不这么做；只使用远程镜像。

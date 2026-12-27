@@ -69,7 +69,7 @@ docker compose down                           # 停止（保留数据卷）
 bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
 ```
 
-脚本会检查 Linux amd64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
+脚本会检查 Linux amd64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
 
 ## 接入 Zora
 
@@ -77,7 +77,7 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 
 | Zora 侧设置 | 填写内容 |
 | --- | --- |
-| 聚合网关 → Hub 地址 | `http://<hub-host>:26791`（**根地址，不要带 `/v1` 或 `/connector`**；Hub 与 Zora 同机时填 `http://host.docker.internal:26791`） |
+| 聚合网关 → Hub 地址 | `http://<服务器局域网IP>:26791`（**根地址，不要带 `/v1` 或 `/connector`**；把 `<服务器局域网IP>` 换成服务器的局域网 IP；Hub 在另一台机器时填那台机器的 IP 或域名） |
 | 统一访问 Key | Hub 管理后台 →「设置」页查看；模型、片源、TMDB API、Webhook 共用 |
 | 模型组路径 | `v1`（或 `v2`、`v3`… 对应的路由组名，不带斜杠；Model ID 自动使用 `auto`） |
 | Hub 超时 | 默认 `15000`；填完点「保存」→「测试连接」 |
