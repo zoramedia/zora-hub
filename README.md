@@ -227,4 +227,5 @@ src/
 
 - 许可证全文：[`LICENSE`](./LICENSE)
 - 二次开发：Fork 后修改 `src/`，本地 `npm run dev` 调试；Docker 部署时先 `docker compose build`，再 `docker compose up -d`。
+- 片源适配：Hub 后台「片源」页有《片源开发规范》，可以按规范开发自己的片源连接器；源码与 Issue：https://github.com/zoramedia/zora-hub 。
 - 欢迎提交 Issue 和 Pull Request。

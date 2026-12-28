@@ -33,6 +33,7 @@ description: >-
 
 - 远程镜像同时发布 **linux/amd64** 和 **linux/arm64**（2026-12-27 核实）；`uname -m` 为 `x86_64` / `amd64` 或 `aarch64` / `arm64` 都可用。ARMv7（`armv7l`）不支持，要如实告诉用户，不要改成源码构建。
 - 可选 **Zora Hub**：独立安装，默认镜像 `pengnanke/zora-hub:latest`，宿主机默认端口 **26791**，单容器 + SQLite，数据卷 `zorahub_zorahub_appdata`。本次 Skill 会问用户是否一起装（**推荐**）；不装 Hub 时 Zora 本机配置照常可用。
+- **Zora Hub 可自行二次开发**：它是 MIT 开源项目，源码在 https://github.com/zoramedia/zora-hub 。尤其是片源适配，可以按 Hub 后台「片源」页的《片源开发规范》开发自己的片源连接器。
 - 数据卷（项目名 `zora`）：`zora_pgdata`（Postgres）、`zora_zora-data`（应用数据，容器内 `/app/data`）、`zora_updater-state`（更新状态）。不要随手 `docker compose down -v`。
 
 ## 给 AI 的执行须知（先读这）
@@ -575,6 +576,7 @@ docker compose exec -T app ls -l /app/data/zora-hub.sqlite
 - **先在 Hub 里配好可用资源再测**：Hub 管理后台的「模型池」添加模型，在「路由组」的 `v1` 组里把模型加入并启用 / 保存顺序；「片源」添加并启用一个片源（PanSou / Prowlarr / 纸鸢磁力 / 海搜）；「TMDB 源」添加并启用 TMDB 源。没有这些资源时测试连接可能报模型 / TMDB / 片源错误，这不是 Zora 没装好。
 - **Webhook（可选）**：要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」点 `+`，勾选「使用聚合网关 webhook」（无需填 URL）；再到 Hub 的「外部库 Webhooks」维护 Emby / Jellyfin / Plex / 自定义目标。
 - **回退说明**：Hub 只做优先；Hub 超时、不可达或整体失败时，Zora 会自动回退本机原有模型 / 片源 / TMDB 配置。不配置 Hub 不影响 Zora 正常使用。
+- **二次开发**：Zora Hub 采用 MIT 开源许可，可自行修改、二次开发；尤其适合按 Hub 后台「片源」页的《片源开发规范》适配自己的片源。源码地址：https://github.com/zoramedia/zora-hub 。普通安装不需要 clone 源码。
 
 ### 最终回复模板 A：已一起安装 Zora Hub（按实际值替换尖括号）
 
@@ -604,6 +606,7 @@ Zora Hub 聚合网关
 5. 如果测试提示某项没配置：先到 Hub 后台「模型池 → 路由组 v1」「片源」「TMDB 源」添加并启用对应源，再回 Zora 重测。
 
 提示：Hub 只是优先；不可用 / 超时会自动回退到 Zora 本机配置，原配置不会丢。要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
+想接自己的片源？Zora Hub 是 MIT 开源项目，可自行二次开发；后台「片源」页的《片源开发规范》就是入口：https://github.com/zoramedia/zora-hub
 ```
 
 ### 最终回复模板 B：只安装 Zora（仍要告诉用户聚合网关怎么配）
@@ -625,6 +628,7 @@ Zora 已安装成功 ✅
 4. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」→ 保存 → 测试连接。
 5. 测试失败时先到 Hub 后台「模型池 / 路由组 v1 / 片源 / TMDB 源」添加并启用对应源，再回来重测。
 Hub 只做优先；超时 / 不可达会自动回退 Zora 本机配置，本机配置保留。要把入库通知也聚合，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
+Zora Hub 是 MIT 开源项目，可自行二次开发；尤其可按 Hub 后台「片源」页的《片源开发规范》适配自己的片源：https://github.com/zoramedia/zora-hub
 ```
 
 **远程访问提醒**：不要自己动防火墙。用户想从自己电脑访问远程服务器时，优先给 SSH 端口转发：

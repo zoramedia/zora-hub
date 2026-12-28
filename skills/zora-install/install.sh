@@ -40,6 +40,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 Zora 一键安装脚本（远程镜像版）
 用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
 会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐），并引导配置聚合网关。
+安装后也可以自行二次开发 Zora Hub（尤其片源适配）：https://github.com/zoramedia/zora-hub
 无交互时可用 ZORA_INSTALL_HUB=1|0、ZORA_INSTALL_DIR、ZORA_WEB_PORT、ZORA_ACCESS_PASSWORD 等环境变量。
 HELP
   exit 0
@@ -615,6 +616,9 @@ cat <<'EOF'
    可选：在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选
    「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
 提示：Hub 只是优先；超时或不可达时会自动回退到 Zora 本机配置，原配置不会丢。
+
+想接自己的片源？Zora Hub 是 MIT 开源项目，可自行二次开发——尤其适合按 Hub 后台「片源」页的《片源开发规范》适配自定义片源。
+GitHub：https://github.com/zoramedia/zora-hub
 EOF
 if [ "$INSTALL_HUB" != "1" ]; then
   echo "   （这次未安装 Zora Hub；先装好 Hub，并配置它的模型组、片源和 TMDB 源后再填。）"

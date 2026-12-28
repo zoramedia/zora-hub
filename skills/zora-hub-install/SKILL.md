@@ -17,6 +17,8 @@ Zora Hub 是 Zora 的 AI 模型、片源、TMDB 与外部媒体库 Webhook 聚�
 
 仓库（只供参考，安装时不用访问）：https://github.com/zoramedia/zora-hub
 
+Zora Hub 采用 MIT 开源许可，可以自行二次开发；尤其是片源适配，可按 Hub 后台「片源」页的《片源开发规范》开发自己的片源连接器。
+
 ## 给 AI 的执行须知（先读这）
 
 - 先把整份文档读完再开始；按第 1 → 5 步走，不要跳步。
@@ -286,6 +288,7 @@ docker compose logs --tail=100 app
 - 安装目录、数据卷 `zorahub_zorahub_appdata`、SQLite 文件 `/app/data/zora-hub.sqlite`
 - 统一访问 Key：登录后台 →「设置」页查看
 - 常用命令：`cd <INSTALL_DIR> && docker compose logs -f app`
+- 想自行二次开发？Zora Hub 是 MIT 开源项目，尤其适合按《片源开发规范》适配自己的片源：https://github.com/zoramedia/zora-hub
 
 用户想从自己电脑访问远程服务器时，不要自己动防火墙。优先给 SSH 端口转发：
 
@@ -331,6 +334,7 @@ Zora Hub 已部署 ✅
 - 数据：zorahub_zorahub_appdata 卷 · /app/data/zora-hub.sqlite
 - 统一访问 Key：登录后台 →「设置」页查看
 - 日志：cd <INSTALL_DIR> && docker compose logs -f app
+- 想自行二次开发 / 适配自己的片源？Zora Hub 是 MIT 开源项目：https://github.com/zoramedia/zora-hub
 - 拉取最新镜像更新重启：
   cd <INSTALL_DIR>
   docker compose pull   # 失败就按本 skill 的多源重试，成功后 docker tag 回 pengnanke/zora-hub:latest
