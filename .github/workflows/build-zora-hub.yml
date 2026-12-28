@@ -1,0 +1,216 @@
+name: Build zora-hub (multi-arch)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag: YYYYMMDD or YYYYMMDD-N"
+        required: true
+        type: string
+      source_ref:
+        description: "Git ref to build"
+        required: true
+        default: "main"
+        type: string
+  push:
+    tags:
+      - "build-*"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: zora-hub-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPO: docker.io/pengnanke/zora-hub
+
+jobs:
+  housekeeping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Delete old completed runs before building
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/build-zora-hub.yml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.status == \"completed\" and .id != ${GITHUB_RUN_ID}) | .id" 2>/dev/null |
+          while read -r id; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/$id" >/dev/null 2>&1 || true
+          done || true
+          echo "Old completed runs removed."
+
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      source_sha: ${{ steps.meta.outputs.source_sha }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.ref }}
+          fetch-depth: 1
+      - name: Resolve image tag and source commit
+        id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.image_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="$REQUESTED_TAG"
+          else
+            tag="${GITHUB_REF_NAME#build-}"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(-[1-9][0-9]*)?$'; then
+            echo "Invalid image tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Image tag: $tag"
+          echo "Source: $(git rev-parse HEAD)"
+
+  build:
+    needs: [housekeeping, meta]
+    name: build-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Free disk space before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk before cleanup:"
+          df -h /
+          docker system prune -af --volumes || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/chromium
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          echo "Disk after cleanup:"
+          df -h /
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.ref }}
+          fetch-depth: 1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build ${{ matrix.arch }} and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            GIT_SHA=${{ needs.meta.outputs.source_sha }}
+            IMAGE_TAG=${{ needs.meta.outputs.tag }}
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
+      - name: Export digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${{ steps.build.outputs.digest }}"
+          echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/zora-${{ matrix.arch }}.digest"
+          cat "$RUNNER_TEMP/zora-${{ matrix.arch }}.digest"
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: zora-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/zora-${{ matrix.arch }}.digest
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zora-digest-*
+          path: ${{ runner.temp }}/zora-digests
+          merge-multiple: true
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Create multi-arch image and update latest
+        env:
+          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          amd="$(tr -d '\r\n' < "$RUNNER_TEMP/zora-digests/zora-amd64.digest")"
+          arm="$(tr -d '\r\n' < "$RUNNER_TEMP/zora-digests/zora-arm64.digest")"
+          test "${amd#sha256:}" != "$amd"
+          test "${arm#sha256:}" != "$arm"
+          docker buildx imagetools create \
+            -t "${IMAGE_REPO}:${IMAGE_TAG}" \
+            -t "${IMAGE_REPO}:latest" \
+            "${IMAGE_REPO}@${amd}" \
+            "${IMAGE_REPO}@${arm}"
+      - name: Verify both platforms exist
+        env:
+          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "${IMAGE_REPO}:${IMAGE_TAG}" | tee /tmp/zora-image-inspect.txt
+          grep -Eq 'Platform:[[:space:]]+linux/amd64' /tmp/zora-image-inspect.txt
+          grep -Eq 'Platform:[[:space:]]+linux/arm64' /tmp/zora-image-inspect.txt
+      - name: Verify OCI metadata and smoke-test the image
+        env:
+          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "${IMAGE_REPO}:${IMAGE_TAG}"
+          got_tag="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "${IMAGE_REPO}:${IMAGE_TAG}")"
+          got_sha="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${IMAGE_REPO}:${IMAGE_TAG}")"
+          echo "IMAGE_VERSION=$got_tag IMAGE_REVISION=$got_sha"
+          test "$got_tag" = "$IMAGE_TAG"
+          test "$got_sha" = "${{ needs.meta.outputs.source_sha }}"
+          docker rm -f zora-hub-ci-smoke >/dev/null 2>&1 || true
+          docker run -d --name zora-hub-ci-smoke -p 18080:3000 \
+            -e HUB_ADMIN_PASSWORD=zora-hub-ci-smoke-pass \
+            -e HUB_ADMIN_USERNAME=ciadmin \
+            -e HUB_DATA_DIR=/tmp/zora-hub-ci-data \
+            "${IMAGE_REPO}:${IMAGE_TAG}"
+          trap 'docker rm -f zora-hub-ci-smoke >/dev/null 2>&1 || true' EXIT
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:18080/health >/tmp/zora-hub-health.json; then ready=1; break; fi
+            sleep 1
+          done
+          cat /tmp/zora-hub-health.json || true
+          if [ "$ready" != 1 ]; then
+            docker logs zora-hub-ci-smoke || true
+            exit 1
+          fi
