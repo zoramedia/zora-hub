@@ -321,6 +321,8 @@ ssh -p <SSH_PORT> -N -L <本地端口>:127.0.0.1:<HUB_PORT> <USER>@<HOST>
 
 ## 升级已有安装（同样不需要源码）
 
+> **镜像分架构后的迁移**：ARM64 旧安装的 compose 若仍是 `image: pengnanke/zora-hub:latest`，需要先改成 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}`，并在 `.env` 写 `ZORA_HUB_IMAGE=pengnanke/zora-hub-arm:latest`（amd64 写 `pengnanke/zora-hub:latest`）。改完再按下面步骤更新；不要重建数据卷。
+
 1. 进 `INSTALL_DIR` 先 `docker compose ps`，记下当前镜像 `docker compose images`。
 2. **先备份 SQLite**（不要 `docker compose down -v`）。用 SQLite 的 `VACUUM INTO` 生成一致快照，例如 `docker compose exec -T app node --input-type=module` 执行：
 

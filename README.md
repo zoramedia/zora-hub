@@ -80,6 +80,8 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 | x86_64 / amd64 | `pengnanke/zora-hub:latest` | `pengnanke/zora-web:latest` |
 | aarch64 / arm64 | `pengnanke/zora-hub-arm:latest` | `pengnanke/zora-web-arm:latest` |
 
+> **从旧多架构镜像升级**：ARM64 旧安装的 compose 若仍写死 `image: pengnanke/zora-hub:latest`，现在会拉到仅供 amd64 的镜像。先把 `image:` 改成 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}`，并在 `.env` 加 `ZORA_HUB_IMAGE=pengnanke/zora-hub-arm:latest`（amd64 实例写 `pengnanke/zora-hub:latest`），再拉镜像重启；不要重建数据卷。
+
 更新助手仍是 `pengnanke/zora-media-updater:latest`（amd64 + arm64）。一键脚本会按 `uname -m` 把对应镜像写入 `ZORA_HUB_IMAGE`（以及 Zora 侧的 `ZORA_WEB_IMAGE` / `ZORA_WEB_IMAGE_REPO`）。单独安装 Hub 时，compose 中保留 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}` 的变量写法，由 `.env` 按架构覆盖。
 
 Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建，工作流是 `.github/workflows/build-zora-hub.yml`。每次构建前会清理无关 SDK、Docker 垃圾并删除旧的已完成运行；不使用持久 Actions 缓存。可以在 Actions 页面手动运行，或推送 `build-YYYYMMDD` 形式的 tag 触发。不再在 amd64 主机上用 QEMU 编译 ARM 镜像。

@@ -677,6 +677,8 @@ docker compose down        # 停止；不要加 -v
 
 ## 升级已有安装（同样不需要源码）
 
+> **镜像分架构后的迁移**：旧安装的 `.env` 里 `ZORA_WEB_IMAGE` 指向旧镜像仓库，旧 updater 也会查旧仓库。升级时先把 `ZORA_WEB_IMAGE` 改成当前架构的新镜像，并在 `.env` 加 `ZORA_WEB_IMAGE_REPO`（amd64=`pengnanke/zora-web`，arm64=`pengnanke/zora-web-arm`）；把 compose 的 updater `environment` 加 `UPDATER_WEB_IMAGE_REPO: ${ZORA_WEB_IMAGE_REPO:-}`，Hub 的 `.env` 加 `ZORA_HUB_IMAGE`（arm64=`pengnanke/zora-hub-arm:latest`，amd64=`pengnanke/zora-hub:latest`），Hub 的 `image:` 用 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}`。改完后先手动拉一次新 web 镜像，再刷新更新页。不要删除任何数据卷。
+
 1. 进 `$INSTALL_DIR`，先 `docker compose ps -a` 记下服务状态，**先备份 Postgres**（不要 `docker compose down -v`）：
 
 ```bash
