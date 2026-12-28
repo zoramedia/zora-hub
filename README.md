@@ -27,7 +27,7 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 
 ## 快速部署（Docker Compose，传统方式）
 
-要求：Docker Engine + Compose v2。默认直接使用 Docker Hub 镜像 **pengnanke/zora-hub:latest**。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
+要求：Docker Engine + Compose v2。x86_64 / amd64 使用 Docker Hub 镜像 **pengnanke/zora-hub:latest**，aarch64 / arm64 使用 **pengnanke/zora-hub-arm:latest**。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
 
 ~~~bash
 git clone https://github.com/zoramedia/zora-hub.git
@@ -71,44 +71,18 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 
 脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
 
-## 多架构镜像（amd64 / arm64）
+## 按 CPU 架构分别发布的镜像
 
-`pengnanke/zora-media-web:latest`、`pengnanke/zora-media-updater:latest`、`pengnanke/zora-hub:latest` 都同时发布 `linux/amd64` 和 `linux/arm64`（arm64/v8）。一键脚本支持 `x86_64` / `amd64` / `aarch64` / `arm64` 主机；`armv7l` 等 32 位 ARM 不支持。
+镜像按 CPU 架构发布到不同仓库，不再合并成多架构 manifest：
 
-维护者在 amd64 主机上重建多架构镜像时，先用 QEMU 注册 arm64 binfmt（一次即可），并创建 `docker-container` 驱动的 Buildx builder：
+| 主机架构 | Zora Hub | Zora Web |
+| --- | --- | --- |
+| x86_64 / amd64 | `pengnanke/zora-hub:latest` | `pengnanke/zora-web:latest` |
+| aarch64 / arm64 | `pengnanke/zora-hub-arm:latest` | `pengnanke/zora-web-arm:latest` |
 
-```bash
-docker run --privileged --rm tonistiigi/binfmt --install arm64
-docker buildx create --name zora-multi --driver docker-container --use --bootstrap
-docker buildx inspect zora-multi   # Platforms 应包含 linux/amd64 和 linux/arm64
-```
+更新助手仍是 `pengnanke/zora-media-updater:latest`（amd64 + arm64）。一键脚本会按 `uname -m` 把对应镜像写入 `ZORA_HUB_IMAGE`（以及 Zora 侧的 `ZORA_WEB_IMAGE` / `ZORA_WEB_IMAGE_REPO`）。单独安装 Hub 时，compose 中保留 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}` 的变量写法，由 `.env` 按架构覆盖。
 
-Web 与 updater（在 Zora 镜像源码目录；先 `docker login`）：
-
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  --build-arg IMAGE_TAG=latest --build-arg GIT_SHA=<当前提交SHA> \
-  --build-arg DOCKER_MIRROR=docker.1ms.run \
-  -t pengnanke/zora-media-web:latest --push .
-
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -f updater/Dockerfile --build-arg DOCKER_MIRROR=docker.1ms.run \
-  -t pengnanke/zora-media-updater:latest --push updater
-```
-
-Zora Hub（本仓库）：
-
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t pengnanke/zora-hub:latest --push .
-```
-
-- 多平台构建并推送要用 `docker-container` 等支持多架构 manifest 的 builder，并加 `--push`；默认 `docker` 驱动的 builder 只适合本机单架构。
-- 建议先用临时 tag 验证；确认没问题后再更新 `latest`。用 `docker buildx imagetools inspect <image>:latest` 查看，`Platform` 必须同时有 `linux/amd64` 和 `linux/arm64`。
-- 只补 ARM64 时，可先 `--platform linux/arm64 -t <repo>:arm64-test --push`，再用 `docker buildx imagetools create` 把原 amd64 manifest 和新 arm64 manifest 合成新的 `latest`；完成后删除临时 tag。
-- QEMU 下 `npm ci` 和 Next.js 构建较慢、占磁盘（4 核 8GB 机器约半小时），构建前确认 Docker 数据盘空间充足；ARM 原生机器会快很多。
-- 2026-12-28：三个 `latest` 均已包含 amd64 + arm64；web digest `sha256:011d9580d030a21228cb0e9ab10b751f6c6ed292aeca22361aa10eb6521faa0a`，updater digest `sha256:f2d71d2a1db9a01ff8e8aaf6dcc6213238774df9441fffe0eefa68b20d5cd26d`，hub digest `sha256:eaa7a3ae1231ea6e4450fc28eb5248afc67939e927fca25edbbbe87962df803b`。
-
+Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建，工作流是 `.github/workflows/build-zora-hub.yml`。每次构建前会清理无关 SDK、Docker 垃圾并删除旧的已完成运行；不使用持久 Actions 缓存。可以在 Actions 页面手动运行，或推送 `build-YYYYMMDD` 形式的 tag 触发。不再在 amd64 主机上用 QEMU 编译 ARM 镜像。
 ## 接入 Zora
 
 在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径，按需勾选模型 / 片源 / TMDB 优先走 Hub；连接失败会回退 Zora 本机配置。
@@ -134,6 +108,7 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 | HUB_DATA_DIR | 工作目录下 data（容器内 /app/data） | 应用数据目录：SQLite 数据库文件、自动生成的加密密钥 |
 | HUB_DB_PATH | `HUB_DATA_DIR/zora-hub.sqlite` | 可选：自定义 SQLite 数据库文件路径（容器内默认 `/app/data/zora-hub.sqlite`） |
 | PORT | 3000 | 应用容器内监听端口 |
+| ZORA_HUB_IMAGE | `pengnanke/zora-hub:latest`（amd64）/ `pengnanke/zora-hub-arm:latest`（arm64） | compose 使用的 Hub 镜像；一键脚本按 CPU 架构写入 .env |
 
 ## 管理后台
 

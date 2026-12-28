@@ -134,16 +134,27 @@ generate_password() {
 }
 
 printf '\n%s Zora 一键安装脚本 %s（远程镜像版 · 不需要源码）\n' "$C_BOLD" "$C_RESET"
-printf '   Zora：pengnanke/zora-media-web:latest + pengnanke/zora-media-updater:latest + postgres:16-alpine\n'
-printf '   可选 Zora Hub：pengnanke/zora-hub:latest（推荐一起安装）\n'
+printf '   镜像按本机架构自动选择：Zora Web / Zora Hub 的 amd64、arm64 版本。\n'
+printf '   更新助手：pengnanke/zora-media-updater:latest；数据库：postgres:16-alpine\n'
 
 section "1/5 检查运行环境"
 [ "$(uname -s)" = "Linux" ] || fail "此脚本只支持 Linux + Docker（NAS 也算）。"
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64|amd64|aarch64|arm64) ok "系统：Linux / $ARCH" ;;
+  x86_64|amd64)
+    WEB_IMAGE_REPO="pengnanke/zora-web"
+    HUB_IMAGE_REPO="pengnanke/zora-hub"
+    ok "系统：Linux / $ARCH（$WEB_IMAGE_REPO / $HUB_IMAGE_REPO）"
+    ;;
+  aarch64|arm64)
+    WEB_IMAGE_REPO="pengnanke/zora-web-arm"
+    HUB_IMAGE_REPO="pengnanke/zora-hub-arm"
+    ok "系统：Linux / $ARCH（$WEB_IMAGE_REPO / $HUB_IMAGE_REPO）"
+    ;;
   *) fail "当前远程镜像只支持 linux/amd64 和 linux/arm64（arm64/v8）；你的架构是 $ARCH，暂不支持。" ;;
 esac
+WEB_IMAGE="${WEB_IMAGE_REPO}:latest"
+HUB_IMAGE="${HUB_IMAGE_REPO}:latest"
 
 if ! have docker; then
   warn "未检测到 Docker。"
@@ -339,7 +350,7 @@ services:
     logging: *default-logging
 
   web:
-    image: ${ZORA_WEB_IMAGE:-pengnanke/zora-media-web:latest}
+    image: ${ZORA_WEB_IMAGE:-pengnanke/zora-web:latest}
     container_name: zora-web
     restart: unless-stopped
     depends_on:
@@ -384,6 +395,7 @@ services:
       UPDATER_WEB_BASE: http://web:3000
       UPDATER_REPO_DIR: /repo
       UPDATER_STATE_DIR: /state
+      UPDATER_WEB_IMAGE_REPO: ${ZORA_WEB_IMAGE_REPO:-}
       UPDATER_HTTPS_PROXY: ${HTTPS_PROXY:-}
       UPDATER_HTTP_PROXY: ${HTTP_PROXY:-}
     volumes:
@@ -399,7 +411,8 @@ volumes:
 ZORA_COMPOSE_YAML
 (umask 077; cat > "$INSTALL_DIR/.env" <<EOF
 # Zora 远程镜像。更新助手会改写 ZORA_WEB_IMAGE；保持等号两边不要加引号。
-ZORA_WEB_IMAGE=pengnanke/zora-media-web:latest
+ZORA_WEB_IMAGE=$WEB_IMAGE
+ZORA_WEB_IMAGE_REPO=$WEB_IMAGE_REPO
 ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 
 # 宿主机 Web 端口（不要与 Zora Hub 的 HUB_PORT 相同）
@@ -446,7 +459,7 @@ pull_image() {
   return 1
 }
 
-if ! pull_image pengnanke/zora-media-web:latest; then fail "Zora Web 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
+if ! pull_image "$WEB_IMAGE"; then fail "Zora Web 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
 if ! pull_image pengnanke/zora-media-updater:latest; then fail "Zora 更新助手镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
 if ! pull_image postgres:16-alpine library/postgres:16-alpine; then fail "Postgres 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
 ok "Zora 所需的 3 个远程镜像已准备好"
@@ -489,7 +502,7 @@ else
 fi
 
 # 写入 current-web-digest，让全新安装的软件更新页可以比较并一键更新。
-WEB_DIGEST="$("${DOCKER[@]}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' pengnanke/zora-media-web:latest | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | sed -n '1p' || true)"
+WEB_DIGEST="$("${DOCKER[@]}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$WEB_IMAGE" | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | sed -n '1p' || true)"
 if [ -n "$WEB_DIGEST" ] && printf '%s\n' "$WEB_DIGEST" | "${DOCKER[@]}" compose exec -T updater sh -c 'cat > /state/current-web-digest'; then
   ok "更新助手状态已初始化"
 else
@@ -506,7 +519,7 @@ name: zorahub
 
 services:
   app:
-    image: pengnanke/zora-hub:latest
+    image: ${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}
     container_name: zorahub-app
     restart: unless-stopped
     environment:
@@ -538,6 +551,9 @@ HUB_ADMIN_PASSWORD=$HUB_ADMIN_PASSWORD
 # 宿主机端口，和 docker-compose.yml 的端口映射对应
 HUB_PORT=$HUB_PORT
 
+# 按本机架构选择的 Hub 镜像（ARM64 = pengnanke/zora-hub-arm:latest）
+ZORA_HUB_IMAGE=$HUB_IMAGE
+
 # 可选：对外地址前缀；可留空，或填 http://<host>:<端口>
 PUBLIC_BASE_URL=
 
@@ -553,7 +569,7 @@ EOF
 
   cd "$HUB_INSTALL_DIR"
   "${DOCKER[@]}" compose config -q || fail "Zora Hub docker compose 配置校验失败。"
-  if ! pull_image pengnanke/zora-hub:latest; then fail "Zora Hub 镜像拉取失败。"; fi
+  if ! pull_image "$HUB_IMAGE"; then fail "Zora Hub 镜像拉取失败。"; fi
   "${DOCKER[@]}" compose up -d --pull never || fail "Zora Hub 启动失败。"
   if ! wait_http "http://127.0.0.1:$HUB_PORT/health" '"service":"zora-hub"'; then
     "${DOCKER[@]}" compose logs --tail=150 app || true

@@ -1,4 +1,4 @@
-name: Build zora-hub (multi-arch)
+name: Build Zora Hub images (amd64 + arm64)
 
 on:
   workflow_dispatch:
@@ -21,11 +21,8 @@ permissions:
   actions: write
 
 concurrency:
-  group: zora-hub-image
+  group: zora-hub-images
   cancel-in-progress: false
-
-env:
-  IMAGE_REPO: docker.io/pengnanke/zora-hub
 
 jobs:
   housekeeping:
@@ -82,7 +79,7 @@ jobs:
     needs: [housekeeping, meta]
     name: build-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -90,9 +87,11 @@ jobs:
           - arch: amd64
             platform: linux/amd64
             runner: ubuntu-24.04
+            repo: pengnanke/zora-hub
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
+            repo: pengnanke/zora-hub-arm
     steps:
       - name: Free disk space before build
         shell: bash
@@ -118,80 +117,29 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build ${{ matrix.arch }} and push by digest
-        id: build
+      - name: Build and push ${{ matrix.arch }} image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          push: true
+          tags: |
+            docker.io/${{ matrix.repo }}:${{ needs.meta.outputs.tag }}
+            docker.io/${{ matrix.repo }}:latest
           build-args: |
             GIT_SHA=${{ needs.meta.outputs.source_sha }}
             IMAGE_TAG=${{ needs.meta.outputs.tag }}
-          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
-      - name: Export digest
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "${{ steps.build.outputs.digest }}"
-          echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/zora-${{ matrix.arch }}.digest"
-          cat "$RUNNER_TEMP/zora-${{ matrix.arch }}.digest"
-      - name: Upload digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: zora-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/zora-${{ matrix.arch }}.digest
-          retention-days: 1
-          if-no-files-found: error
-
-  publish:
-    needs: [meta, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v4
-        with:
-          pattern: zora-digest-*
-          path: ${{ runner.temp }}/zora-digests
-          merge-multiple: true
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Create multi-arch image and update latest
+      - name: Verify architecture, metadata and health
         env:
           IMAGE_TAG: ${{ needs.meta.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          amd="$(tr -d '\r\n' < "$RUNNER_TEMP/zora-digests/zora-amd64.digest")"
-          arm="$(tr -d '\r\n' < "$RUNNER_TEMP/zora-digests/zora-arm64.digest")"
-          test "${amd#sha256:}" != "$amd"
-          test "${arm#sha256:}" != "$arm"
-          docker buildx imagetools create \
-            -t "${IMAGE_REPO}:${IMAGE_TAG}" \
-            -t "${IMAGE_REPO}:latest" \
-            "${IMAGE_REPO}@${amd}" \
-            "${IMAGE_REPO}@${arm}"
-      - name: Verify both platforms exist
-        env:
-          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker buildx imagetools inspect "${IMAGE_REPO}:${IMAGE_TAG}" | tee /tmp/zora-image-inspect.txt
-          grep -Eq 'Platform:[[:space:]]+linux/amd64' /tmp/zora-image-inspect.txt
-          grep -Eq 'Platform:[[:space:]]+linux/arm64' /tmp/zora-image-inspect.txt
-      - name: Verify OCI metadata and smoke-test the image
-        env:
-          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+          IMAGE_REPO: docker.io/${{ matrix.repo }}
         shell: bash
         run: |
           set -euo pipefail
           docker pull "${IMAGE_REPO}:${IMAGE_TAG}"
+          actual_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE_REPO}:${IMAGE_TAG}")"
+          echo "PLATFORM=$actual_platform"
+          test "$actual_platform" = "linux/${{ matrix.arch }}"
           got_tag="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "${IMAGE_REPO}:${IMAGE_TAG}")"
           got_sha="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${IMAGE_REPO}:${IMAGE_TAG}")"
           echo "IMAGE_VERSION=$got_tag IMAGE_REVISION=$got_sha"

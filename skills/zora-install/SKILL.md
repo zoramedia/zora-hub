@@ -3,7 +3,7 @@ name: zora-install
 description: >-
   以问答方式帮用户在自己的 Linux 机器或 NAS 上安装、升级 Zora（私人影院，Docker Compose，默认端口 3000）。
   本 Skill 自带远程镜像版 docker-compose.yml 和 .env 默认模板：不需要源码、git clone 或本地构建，
-  直接拉取 pengnanke/zora-media-web、pengnanke/zora-media-updater 和 postgres 的远程镜像。
+  按本机架构直接拉取对应的 Zora Web 镜像（amd64: pengnanke/zora-web，arm64: pengnanke/zora-web-arm）、pengnanke/zora-media-updater 和 postgres 的远程镜像。
   安装时会先问用户是否一并安装 Zora Hub 聚合网关（推荐），安装完成后必须告知用户如何配置 Zora「设置 → 聚合网关」。
   SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选。
   触发关键词：「安装 Zora」「部署 Zora」「把 Zora 装到服务器」「装个 Zora」「帮我安装 Zora」；给出本文件/链接并要求照做时也使用。
@@ -27,14 +27,30 @@ description: >-
 
 | 服务 | 默认远程镜像 | 作用 |
 | --- | --- | --- |
-| `web` | `pengnanke/zora-media-web:latest` | Zora Web 和进程内 worker；容器内 3000，宿主机默认 `3000` |
+| `web` | `$ZORA_WEB_IMAGE`（amd64=`pengnanke/zora-web:latest`；arm64=`pengnanke/zora-web-arm:latest`） | Zora Web 和进程内 worker；容器内 3000，宿主机默认 `3000` |
 | `postgres` | `postgres:16-alpine` | Zora 数据库；不映射宿主机端口 |
 | `updater` | `pengnanke/zora-media-updater:latest` | 一键更新助手，以及远程访问等辅助功能；不映射宿主机端口。它挂载 `docker.sock`、安装目录和 `updater-state` 卷 |
 
-- 远程镜像同时发布 **linux/amd64** 和 **linux/arm64**（2026-12-27 核实）；`uname -m` 为 `x86_64` / `amd64` 或 `aarch64` / `arm64` 都可用。ARMv7（`armv7l`）不支持，要如实告诉用户，不要改成源码构建。
-- 可选 **Zora Hub**：独立安装，默认镜像 `pengnanke/zora-hub:latest`，宿主机默认端口 **26791**，单容器 + SQLite，数据卷 `zorahub_zorahub_appdata`。本次 Skill 会问用户是否一起装（**推荐**）；不装 Hub 时 Zora 本机配置照常可用。
+- Zora Web 镜像按 CPU 架构分仓库发布：`x86_64` / `amd64` 用 `pengnanke/zora-web:latest`，`aarch64` / `arm64` 用 `pengnanke/zora-web-arm:latest`；不再是一个多架构 manifest。ARMv7（`armv7l`）不支持，要如实告诉用户，不要改成源码构建。
+- 可选 **Zora Hub**：独立安装，amd64 镜像 `pengnanke/zora-hub:latest`、arm64 镜像 `pengnanke/zora-hub-arm:latest`，宿主机默认端口 **26791**，单容器 + SQLite，数据卷 `zorahub_zorahub_appdata`。本次 Skill 会问用户是否一起装（**推荐**）；不装 Hub 时 Zora 本机配置照常可用。
 - **Zora Hub 可自行二次开发**：它是 MIT 开源项目，源码在 https://github.com/zoramedia/zora-hub 。尤其是片源适配，可以按 Hub 后台「片源」页的《片源开发规范》开发自己的片源连接器。
 - 数据卷（项目名 `zora`）：`zora_pgdata`（Postgres）、`zora_zora-data`（应用数据，容器内 `/app/data`）、`zora_updater-state`（更新状态）。不要随手 `docker compose down -v`。
+
+### 先按本机架构选对镜像（必须）
+
+```bash
+case "$(uname -m)" in
+  x86_64|amd64) ZORA_WEB_IMAGE_REPO=pengnanke/zora-web; ZORA_HUB_IMAGE_REPO=pengnanke/zora-hub ;;
+  aarch64|arm64) ZORA_WEB_IMAGE_REPO=pengnanke/zora-web-arm; ZORA_HUB_IMAGE_REPO=pengnanke/zora-hub-arm ;;
+  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+export ZORA_WEB_IMAGE="$ZORA_WEB_IMAGE_REPO:latest"
+export ZORA_HUB_IMAGE="$ZORA_HUB_IMAGE_REPO:latest"
+export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
+```
+
+- 本文后面出现的 `$ZORA_WEB_IMAGE`、`$ZORA_WEB_IMAGE_REPO`、`$ZORA_HUB_IMAGE` 都是这里按 CPU 架构选出来的值；amd64 和 arm64 的仓库不能混用。
+- 更新助手 `pengnanke/zora-media-updater:latest` 仍是多架构镜像；`ZORA_WEB_IMAGE_REPO` 会交给 updater 选择同一个架构的 Web 仓库。
 
 ## 给 AI 的执行须知（先读这）
 
@@ -204,7 +220,9 @@ sudo usermod -aG docker "$USER"          # 需要重新登录或用 sudo docker
 export INSTALL_DIR=/确认过的/zora目录
 export WEB_PORT=3000
 export ZORA_ACCESS_PASSWORD=用户给的或你生成的访问密码
-export ZORA_WEB_IMAGE=pengnanke/zora-media-web:latest
+export ZORA_WEB_IMAGE="${ZORA_WEB_IMAGE_REPO}:latest"
+export ZORA_WEB_IMAGE_REPO="$ZORA_WEB_IMAGE_REPO"
+export ZORA_HUB_IMAGE="${ZORA_HUB_IMAGE_REPO}:latest"
 export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 mkdir -p "$INSTALL_DIR" && cd "$INSTALL_DIR"
 ```
@@ -242,7 +260,7 @@ services:
     logging: *default-logging
 
   web:
-    image: ${ZORA_WEB_IMAGE:-pengnanke/zora-media-web:latest}
+    image: ${ZORA_WEB_IMAGE:-pengnanke/zora-web:latest}
     container_name: zora-web
     restart: unless-stopped
     depends_on:
@@ -287,6 +305,7 @@ services:
       UPDATER_WEB_BASE: http://web:3000
       UPDATER_REPO_DIR: /repo
       UPDATER_STATE_DIR: /state
+      UPDATER_WEB_IMAGE_REPO: ${ZORA_WEB_IMAGE_REPO:-}
       UPDATER_HTTPS_PROXY: ${HTTPS_PROXY:-}
       UPDATER_HTTP_PROXY: ${HTTP_PROXY:-}
     volumes:
@@ -307,7 +326,11 @@ volumes:
 
 ```dotenv
 # 远程镜像（不要加引号；更新助手的脚本会改写 ZORA_WEB_IMAGE，保持这种写法）
-ZORA_WEB_IMAGE=pengnanke/zora-media-web:latest
+# 按本机架构选：amd64 用第一组，arm64 用第二组（注释掉 amd64 那组即可）
+ZORA_WEB_IMAGE=pengnanke/zora-web:latest
+ZORA_WEB_IMAGE_REPO=pengnanke/zora-web
+# ARM64: ZORA_WEB_IMAGE=pengnanke/zora-web-arm:latest
+# ARM64: ZORA_WEB_IMAGE_REPO=pengnanke/zora-web-arm
 ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 
 # 宿主机 Web 端口，不要与 Zora Hub 的 HUB_PORT 相同
@@ -325,7 +348,7 @@ WEB_PORT=3000
 ```
 
 - 把 `WEB_PORT` 改成用户确认的端口。`docker-compose.yml` 的端口映射 `${WEB_PORT:-3000}:3000` 不用改。
-- `ZORA_WEB_IMAGE`、`ZORA_UPDATER_IMAGE` 不要加引号、不要在同一行写注释；更新助手会用 shell 脚本改写 `ZORA_WEB_IMAGE`。
+- `ZORA_WEB_IMAGE`、`ZORA_WEB_IMAGE_REPO`、`ZORA_UPDATER_IMAGE` 不要加引号、不要在同一行写注释；更新助手会用 shell 脚本改写 `ZORA_WEB_IMAGE`。arm64 时把 `.env` 中 `ZORA_WEB_IMAGE` 和 `ZORA_WEB_IMAGE_REPO` 两项一并改成 `-arm` 仓库。
 - `ZORA_ACCESS_PASSWORD` **不要写进 `.env`**；它是通过首次设密 API 写进数据库的。用户提供的 Hub 管理员密码才写进 Hub 的 `.env`。
 - 其他可选值默认注释即可：`ZORA_REMOTE_ACCESS`、`ZORA_TAILNET` 只让设置页出现相应选项，不自行开启；`ZORA_AGENT_LOG=1` 会把调试信息写进日志，默认不要开。
 - 写盘后用 heredoc 或等价方式确保正确，`chmod 600 .env`。
@@ -340,7 +363,7 @@ docker compose config -q
 
 ### 5.4 拉镜像：Docker Hub 直连失败就多源重试 → 成功后打回原 tag → 再部署
 
-Docker Hub 直连或某个镜像站可能拉不下来。**不要只在 Docker Hub 试一次就放弃**：下面函数按列表挨个源重试，每个源最多 3 次（间隔 2 秒），直到成功。成功后 `docker tag` 回原 tag（`pengnanke/zora-media-web:latest` 等），再 `docker compose up -d --pull never` 部署。官方 `postgres` 镜像在镜像站走 `library/postgres:16-alpine`，成功后也打回 `postgres:16-alpine`。
+Docker Hub 直连或某个镜像站可能拉不下来。**不要只在 Docker Hub 试一次就放弃**：下面函数按列表挨个源重试，每个源最多 3 次（间隔 2 秒），直到成功。成功后 `docker tag` 回原 tag（`$ZORA_WEB_IMAGE` 等），再 `docker compose up -d --pull never` 部署。官方 `postgres` 镜像在镜像站走 `library/postgres:16-alpine`，成功后也打回 `postgres:16-alpine`。
 
 ```bash
 MIRRORS="docker.1panel.dev docker.1ms.run docker.1panel.live dockerproxy.net docker.m.daocloud.io dockerproxy.cool docker.gmssh.com hub.zstack.dpdns.org docker.xuanyuan.me free.hubfast.cn dockerproxy.com docker.lefu.men docker.rimuru.cc docker.sparkcr.cn docker.mrxn.net hub.rat.dev docker.awsl9527.cn"
@@ -370,7 +393,7 @@ pull_image() {
   return 1
 }
 
-pull_image pengnanke/zora-media-web:latest || exit 1
+pull_image $ZORA_WEB_IMAGE || exit 1
 pull_image pengnanke/zora-media-updater:latest || exit 1
 pull_image postgres:16-alpine library/postgres:16-alpine || exit 1
 docker compose up -d --pull never
@@ -435,7 +458,7 @@ curl -fsS "http://127.0.0.1:$WEB_PORT/api/auth/bootstrap"; echo
 
 ```bash
 # 给首次安装的一键更新写入“当前镜像 digest”，否则软件更新页无法比较当前版本。
-WEB_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' pengnanke/zora-media-web:latest | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1)"
+WEB_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' $ZORA_WEB_IMAGE | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1)"
 if [ -n "$WEB_DIGEST" ]; then
   printf '%s\n' "$WEB_DIGEST" | docker compose exec -T updater sh -c 'cat > /state/current-web-digest'
   echo "current-web-digest=$WEB_DIGEST"
@@ -473,7 +496,7 @@ name: zorahub
 
 services:
   app:
-    image: pengnanke/zora-hub:latest
+    image: ${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}
     container_name: zorahub-app
     restart: unless-stopped
     environment:
@@ -508,6 +531,9 @@ HUB_ADMIN_PASSWORD=change-me
 # 宿主机端口，和 docker-compose.yml 的端口映射对应
 HUB_PORT=26791
 
+# 按本机架构选择：amd64 用 pengnanke/zora-hub:latest；arm64 改用 pengnanke/zora-hub-arm:latest
+ZORA_HUB_IMAGE=pengnanke/zora-hub:latest
+
 # 可选：对外地址前缀；可留空，或填 http://<host>:<端口>
 PUBLIC_BASE_URL=
 
@@ -532,7 +558,7 @@ HUB_ACCESS_KEY=
 在同一个 shell 里沿用第 5.4 步的 `pull_image` 函数和 `MIRRORS`（如果换了 SSH 会话，先把那段函数重新设好）：
 
 ```bash
-pull_image pengnanke/zora-hub:latest || exit 1
+pull_image $ZORA_HUB_IMAGE || exit 1
 docker compose up -d --pull never
 ```
 
@@ -660,8 +686,8 @@ ls -lh backups/
 ```
 
 2. **首选页面一键更新**：Zora →「设置 → 安全」（Pro 可能显示「安全&远程访问」）→「软件更新」→「检查更新」→「立即更新到 latest」。本 Skill 默认装好的 `updater` 会从内置的多个镜像源拉新远程镜像、备份到 `backups/pre-update-*.sql.gz`、只替换 `web`、验证失败自动回滚。不要 `docker compose down -v`。
-3. **手动升级**：在 `.env` 把 `ZORA_WEB_IMAGE` 改回 `pengnanke/zora-media-web:latest`，重新执行第 5.4 步的 `pull_image`（至少拉 `pengnanke/zora-media-web:latest`；想更新助手也拉 `pengnanke/zora-media-updater:latest`），再 `docker compose up -d --pull never`，执行第 5.5 步的验证清单（**已有实例不要再次调用设置密码 API**），最后重新执行“写入当前镜像 digest”。
-4. 如果也一起装了 Zora Hub：进 `$HUB_INSTALL_DIR` 先备份 SQLite，再用第 6.3 步的方式拉 `pengnanke/zora-hub:latest` 并 `docker compose up -d --pull never`，重跑 Hub 验证清单。
+3. **手动升级**：在 `.env` 把 `ZORA_WEB_IMAGE` 改回 `$ZORA_WEB_IMAGE`，重新执行第 5.4 步的 `pull_image`（至少拉 `$ZORA_WEB_IMAGE`；想更新助手也拉 `pengnanke/zora-media-updater:latest`），再 `docker compose up -d --pull never`，执行第 5.5 步的验证清单（**已有实例不要再次调用设置密码 API**），最后重新执行“写入当前镜像 digest”。
+4. 如果也一起装了 Zora Hub：进 `$HUB_INSTALL_DIR` 先备份 SQLite，再用第 6.3 步的方式拉 `$ZORA_HUB_IMAGE` 并 `docker compose up -d --pull never`，重跑 Hub 验证清单。
 5. **遇到旧的源码版安装（compose 里有 `build:`、项目名不是 `zora`、或数据卷名不是上面那三个）**：不要直接覆盖模板或运行 `up -d`，否则可能新建一套空卷、看起来像数据丢了。先保存旧 `docker-compose.yml` / `.env`，查明现有卷和项目名，与用户确认迁移方式后再切到远程镜像版。不要删除旧卷。
 
 ## 常见问题
