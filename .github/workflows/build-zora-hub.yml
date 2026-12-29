@@ -3,9 +3,10 @@ name: Build Zora Hub images (amd64 + arm64)
 on:
   workflow_dispatch:
     inputs:
-      image_tag:
-        description: "Image tag: YYYYMMDD or YYYYMMDD-N"
-        required: true
+      backup_tag:
+        description: "Optional date tag for the OLD latest image (YYYYMMDD or YYYYMMDD-N); empty = old image build date"
+        required: false
+        default: ""
         type: string
       source_ref:
         description: "Git ref to build"
@@ -46,34 +47,35 @@ jobs:
   meta:
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
       source_sha: ${{ steps.meta.outputs.source_sha }}
+      backup_tag: ${{ steps.meta.outputs.backup_tag }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.source_ref || github.ref }}
           fetch-depth: 1
-      - name: Resolve image tag and source commit
+      - name: Resolve source commit
         id: meta
         env:
-          REQUESTED_TAG: ${{ inputs.image_tag }}
+          REQUESTED_BACKUP_TAG: ${{ inputs.backup_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="$REQUESTED_TAG"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            requested_backup_tag="${GITHUB_REF_NAME#build-}"
           else
-            tag="${GITHUB_REF_NAME#build-}"
+            requested_backup_tag="$REQUESTED_BACKUP_TAG"
           fi
-          if ! printf '%s' "$tag" | grep -Eq '^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(-[1-9][0-9]*)?$'; then
-            echo "Invalid image tag: $tag" >&2
+          if [ -n "$requested_backup_tag" ] && ! printf '%s' "$requested_backup_tag" | grep -Eq '^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(-[1-9][0-9]*)?$'; then
+            echo "Invalid backup tag: $requested_backup_tag" >&2
             exit 1
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "Image tag: $tag"
-          echo "Source: $(git rev-parse HEAD)"
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "backup_tag=$requested_backup_tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Source: $(git rev-parse HEAD) BACKUP_BASE=${requested_backup_tag:-auto-old-build-date}"
 
   build:
     needs: [housekeeping, meta]
@@ -117,21 +119,54 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build and push ${{ matrix.arch }} image
+      - name: Back up current latest with a date tag before overwriting it
+        env:
+          IMAGE_REPO: docker.io/${{ matrix.repo }}
+          REQUESTED_BACKUP_TAG: ${{ needs.meta.outputs.backup_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "==> Pulling current ${IMAGE_REPO}:latest to back it up first"
+          docker pull "${IMAGE_REPO}:latest"
+          old_digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE_REPO}:latest" | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -1)"
+          test -n "$old_digest"
+          created="$(docker image inspect --format '{{.Created}}' "${IMAGE_REPO}:latest")"
+          base="${REQUESTED_BACKUP_TAG:-$(TZ=Asia/Shanghai date -d "$created" +%Y%m%d)}"
+          echo "OLD_LATEST_DIGEST=${old_digest} OLD_LATEST_CREATED=${created} BACKUP_BASE=${base}"
+          n=1
+          while :; do
+            if [ "$n" -eq 1 ]; then candidate="$base"; else candidate="${base}-${n}"; fi
+            if remote="$(docker buildx imagetools inspect "${IMAGE_REPO}:${candidate}" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
+              if [ "$remote" = "$old_digest" ]; then
+                echo "Existing date tag ${candidate} already points at the OLD latest; reusing it."
+                break
+              fi
+              echo "Date tag ${candidate} belongs to a different image; trying next suffix."
+            else
+              echo "Date tag ${candidate} is free."
+              break
+            fi
+            n=$((n + 1))
+            if [ "$n" -gt 99 ]; then echo "No free backup date tag for ${base}" >&2; exit 1; fi
+          done
+          docker tag "${IMAGE_REPO}:latest" "${IMAGE_REPO}:${candidate}"
+          docker push "${IMAGE_REPO}:${candidate}"
+          echo "BACKUP_TAG=${candidate}" >> "$GITHUB_ENV"
+          echo "==> Backed up OLD latest ${old_digest} as ${IMAGE_REPO}:${candidate}"
+      - name: Build and push NEW ${{ matrix.arch }} latest image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ matrix.platform }}
           push: true
           tags: |
-            docker.io/${{ matrix.repo }}:${{ needs.meta.outputs.tag }}
             docker.io/${{ matrix.repo }}:latest
           build-args: |
             GIT_SHA=${{ needs.meta.outputs.source_sha }}
-            IMAGE_TAG=${{ needs.meta.outputs.tag }}
+            IMAGE_TAG=latest
       - name: Verify architecture, metadata and health
         env:
-          IMAGE_TAG: ${{ needs.meta.outputs.tag }}
+          IMAGE_TAG: latest
           IMAGE_REPO: docker.io/${{ matrix.repo }}
         shell: bash
         run: |
@@ -145,6 +180,8 @@ jobs:
           echo "IMAGE_VERSION=$got_tag IMAGE_REVISION=$got_sha"
           test "$got_tag" = "$IMAGE_TAG"
           test "$got_sha" = "${{ needs.meta.outputs.source_sha }}"
+          test -n "$BACKUP_TAG"
+          echo "Backup of previous latest: ${IMAGE_REPO}:${BACKUP_TAG}"
           docker rm -f zora-hub-ci-smoke >/dev/null 2>&1 || true
           docker run -d --name zora-hub-ci-smoke -p 18080:3000 \
             -e HUB_ADMIN_PASSWORD=zora-hub-ci-smoke-pass \
