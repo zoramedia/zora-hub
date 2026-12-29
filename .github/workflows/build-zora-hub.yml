@@ -134,10 +134,12 @@ jobs:
           base="${REQUESTED_BACKUP_TAG:-$(TZ=Asia/Shanghai date -d "$created" +%Y%m%d)}"
           echo "OLD_LATEST_DIGEST=${old_digest} OLD_LATEST_CREATED=${created} BACKUP_BASE=${base}"
           n=1
+          existing_backup=0
           while :; do
             if [ "$n" -eq 1 ]; then candidate="$base"; else candidate="${base}-${n}"; fi
             if remote="$(docker buildx imagetools inspect "${IMAGE_REPO}:${candidate}" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
               if [ "$remote" = "$old_digest" ]; then
+                existing_backup=1
                 echo "Existing date tag ${candidate} already points at the OLD latest; reusing it."
                 break
               fi
@@ -149,10 +151,14 @@ jobs:
             n=$((n + 1))
             if [ "$n" -gt 99 ]; then echo "No free backup date tag for ${base}" >&2; exit 1; fi
           done
-          docker tag "${IMAGE_REPO}:latest" "${IMAGE_REPO}:${candidate}"
-          docker push "${IMAGE_REPO}:${candidate}"
           echo "BACKUP_TAG=${candidate}" >> "$GITHUB_ENV"
-          echo "==> Backed up OLD latest ${old_digest} as ${IMAGE_REPO}:${candidate}"
+          if [ "$existing_backup" -eq 1 ]; then
+            echo "==> Backup already exists: ${IMAGE_REPO}:${candidate} -> ${old_digest}; push skipped."
+          else
+            docker tag "${IMAGE_REPO}:latest" "${IMAGE_REPO}:${candidate}"
+            docker push "${IMAGE_REPO}:${candidate}"
+            echo "==> Backed up OLD latest ${old_digest} as ${IMAGE_REPO}:${candidate}"
+          fi
       - name: Build and push NEW ${{ matrix.arch }} latest image
         uses: docker/build-push-action@v6
         with:
