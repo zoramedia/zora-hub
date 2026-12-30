@@ -33,6 +33,9 @@ export interface TmdbProxyResult {
   attempts: TmdbAttempt[];
 }
 
+const ZORA_GATE_HEADER = "x-zora-token";
+const ZORA_GATE_VALUE = "zora-hub";
+
 /** Normalize a TMDB API base URL. A bare origin gets the conventional /3 path. */
 export function normalizeTmdbSourceBase(raw: string): string | null {
   const value = raw.trim();
@@ -48,7 +51,7 @@ export function normalizeTmdbSourceBase(raw: string): string | null {
   return url.origin + pathname;
 }
 
-function buildUpstreamUrl(row: TmdbSourceRow, path: string, params: URLSearchParams): string | null {
+export function buildUpstreamUrl(row: TmdbSourceRow, path: string, params: URLSearchParams): string | null {
   const base = row.base_url.replace(/\/+$/, "");
   const suffix = path.replace(/^\/+/, "");
   if (!suffix || suffix.split("/").some((segment) => segment === ".." || segment === ".")) return null;
@@ -64,13 +67,27 @@ function buildUpstreamUrl(row: TmdbSourceRow, path: string, params: URLSearchPar
   return url.toString();
 }
 
+/** Build outbound auth headers for one configured TMDB source. */
+export function buildUpstreamRequestHeaders(row: Pick<TmdbSourceRow, "credential_type" | "secret_enc">): Record<string, string> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  const secret = decryptText(row.secret_enc) ?? "";
+  if (row.credential_type === "bearer" && secret) {
+    headers.authorization = "Bearer " + secret;
+  } else if (!(row.credential_type === "api_key" && secret)) {
+    // The default www.zoramedia.top proxy uses its built-in TMDB credential
+    // behind a presence gate when the caller has no key. A source configured
+    // as credential_type=none is exactly that keyless caller. A source with
+    // its own api_key/bearer secret never sends this gate header.
+    headers[ZORA_GATE_HEADER] = ZORA_GATE_VALUE;
+  }
+  return headers;
+}
+
 async function requestOnce(row: TmdbSourceRow, path: string, params: URLSearchParams): Promise<{ ok: boolean; terminal: boolean; status: number; text: string; error?: string; latencyMs: number }> {
   const started = Date.now();
   const url = buildUpstreamUrl(row, path, params);
   if (!url) return { ok: false, terminal: true, status: 400, text: "", error: "invalid TMDB source path", latencyMs: 0 };
-  const secret = decryptText(row.secret_enc) ?? "";
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (row.credential_type === "bearer" && secret) headers.authorization = "Bearer " + secret;
+  const headers = buildUpstreamRequestHeaders(row);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const controller = new AbortController();
@@ -153,17 +170,25 @@ export async function probeTmdbSource(row: TmdbSourceRow): Promise<{ ok: boolean
   return { ok: false, message: result.status === 401 || result.status === 403 ? "认证失败，请检查凭据类型和密钥" : (result.error ?? "TMDB 源检测失败"), latencyMs: result.latencyMs };
 }
 
-/** Image base for one TMDB source: explicit image_base_url wins; otherwise derive from API base. */
-export function tmdbImageBaseFor(row: TmdbSourceRow): string {
+/** Ordered image bases for one source. An explicit image_base_url is authoritative. */
+export function tmdbImageBaseCandidates(row: TmdbSourceRow): string[] {
   const explicit = (row.image_base_url || "").trim().replace(/\/+$/, "");
-  if (explicit) return explicit;
+  if (explicit) return [explicit];
   try {
     const url = new URL(row.base_url);
-    if (/(^|\.)themoviedb\.org$/i.test(url.hostname)) return "https://image.tmdb.org/t/p";
-    return url.origin + "/img/t/p";
+    if (/(^|\.)themoviedb\.org$/i.test(url.hostname)) return ["https://image.tmdb.org/t/p"];
+    // /t/p is the canonical TMDB path shared by the new Zora proxy and the
+    // local tmdb_local_backup service (including custom ports such as 19998).
+    // Keep /img/t/p as a legacy fallback for older proxy deployments.
+    return [url.origin + "/t/p", url.origin + "/img/t/p"];
   } catch {
-    return "https://image.tmdb.org/t/p";
+    return ["https://image.tmdb.org/t/p"];
   }
+}
+
+/** Canonical image base for one TMDB source. */
+export function tmdbImageBaseFor(row: TmdbSourceRow): string {
+  return tmdbImageBaseCandidates(row)[0]!;
 }
 
 export interface TmdbImageResult {
@@ -180,28 +205,29 @@ export async function proxyTmdbImageRequest(size: string, fileName: string): Pro
   if (sources.length === 0) return { ok: false, status: 503, error: "no enabled TMDB sources configured" };
   let allNotFound = true;
   for (const row of sources) {
-    const base = tmdbImageBaseFor(row);
-    const url = base + "/" + encodeURIComponent(size) + "/" + encodeURIComponent(fileName);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), Math.max(8000, row.timeout_ms || 5000));
-      const response = await fetch(url, { method: "GET", headers: { accept: "image/*" }, signal: controller.signal, redirect: "follow" });
-      if (!response.ok) {
-        if (response.status !== 404) allNotFound = false;
-        continue;
-      }
-      const contentType = (response.headers.get("content-type") || "").toLowerCase();
-      const data = Buffer.from(await response.arrayBuffer());
-      if (!contentType.startsWith("image/") || data.length === 0 || data.length > 25 * 1024 * 1024) {
+    for (const base of tmdbImageBaseCandidates(row)) {
+      const url = base + "/" + encodeURIComponent(size) + "/" + encodeURIComponent(fileName);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), Math.max(8000, row.timeout_ms || 5000));
+        const response = await fetch(url, { method: "GET", headers: { accept: "image/*" }, signal: controller.signal, redirect: "follow" });
+        if (!response.ok) {
+          if (response.status !== 404) allNotFound = false;
+          continue;
+        }
+        const contentType = (response.headers.get("content-type") || "").toLowerCase();
+        const data = Buffer.from(await response.arrayBuffer());
+        if (!contentType.startsWith("image/") || data.length === 0 || data.length > 25 * 1024 * 1024) {
+          allNotFound = false;
+          continue;
+        }
+        return { ok: true, status: 200, data, contentType };
+      } catch {
         allNotFound = false;
-        continue;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      return { ok: true, status: 200, data, contentType };
-    } catch {
-      allNotFound = false;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
   return { ok: false, status: allNotFound ? 404 : 502, error: "all TMDB image sources failed" };
