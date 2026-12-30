@@ -15,7 +15,7 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 | 模型网关 | `http://<hub>:26791/v1`，Model ID 填 `auto` | 每个路由组一个 OpenAI Chat Completions 兼容地址，组内模型按顺序故障转移 |
 | 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / 海搜 聚合成一个 Zora Connector v1 连接器 |
 | TMDB API 代理 | `http://<hub>:26791/3` | 按顺序尝试多个 TMDB 源，支持 API Key / Bearer / 无认证 |
-| TMDB 图片代理 | `http://<hub>:26791/img/t/p` | 匿名访问，按源顺序回退图片地址，带 24 小时缓存头 |
+| TMDB 图片代理 | `http://<hub>:26791/img/t/p` | 匿名访问，默认直接回源官方 `image.tmdb.org/t/p`；显式 `image_base_url` 可覆盖，带 24 小时缓存头 |
 | 外部库 Webhook 总线 | `http://<hub>:26791/webhook/library-landed` | 一次回调分发给所有启用的 Emby / Jellyfin / Plex / 自定义 Webhook |
 | 健康检查 | `http://<hub>:26791/health` | 无需 Key，返回 `{ "status": "ok", "service": "zora-hub" }` |
 
@@ -96,7 +96,7 @@ Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建�
 | 模型组路径 | `v1`（或 `v2`、`v3`… 对应的路由组名，不带斜杠；Model ID 自动使用 `auto`） |
 | Hub 超时 | 默认 `15000`；填完点「保存」→「测试连接」 |
 
-Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`、`/3`、`/img/t/p` 与 `/webhook/library-landed`。先把 Hub 的模型池 / 路由组、片源、TMDB 源配好再测试。
+Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`、`/3` 与 `/webhook/library-landed`。TMDB 图片统一使用官方 `https://image.tmdb.org/t/p`，不再经过 Hub 图片代理；Hub 的 `/img/t/p` 接口仍供其他客户端使用，默认回源官方图片 CDN。先把 Hub 的模型池 / 路由组、片源、TMDB 源配好再测试。
 
 ## 配置项
 

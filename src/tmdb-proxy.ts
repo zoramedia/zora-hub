@@ -170,20 +170,14 @@ export async function probeTmdbSource(row: TmdbSourceRow): Promise<{ ok: boolean
   return { ok: false, message: result.status === 401 || result.status === 403 ? "认证失败，请检查凭据类型和密钥" : (result.error ?? "TMDB 源检测失败"), latencyMs: result.latencyMs };
 }
 
-/** Ordered image bases for one source. An explicit image_base_url is authoritative. */
+const TMDB_OFFICIAL_IMAGE_BASE_URL = "https://image.tmdb.org/t/p";
+
+/** Ordered image bases for one source. Images use TMDB's official CDN by default;
+ *  an explicit image_base_url remains available as an administrator override. */
 export function tmdbImageBaseCandidates(row: TmdbSourceRow): string[] {
   const explicit = (row.image_base_url || "").trim().replace(/\/+$/, "");
   if (explicit) return [explicit];
-  try {
-    const url = new URL(row.base_url);
-    if (/(^|\.)themoviedb\.org$/i.test(url.hostname)) return ["https://image.tmdb.org/t/p"];
-    // /t/p is the canonical TMDB path shared by the new Zora proxy and the
-    // local tmdb_local_backup service (including custom ports such as 19998).
-    // Keep /img/t/p as a legacy fallback for older proxy deployments.
-    return [url.origin + "/t/p", url.origin + "/img/t/p"];
-  } catch {
-    return ["https://image.tmdb.org/t/p"];
-  }
+  return [TMDB_OFFICIAL_IMAGE_BASE_URL];
 }
 
 /** Canonical image base for one TMDB source. */

@@ -75,18 +75,15 @@ test("bearer source sends Authorization and does not send the gate header", () =
   assert.equal(headers["x-zora-token"], undefined);
 });
 
-test("image bases cover new proxy, local backup on 19998, official TMDB and explicit override", () => {
-  assert.deepEqual(tmdbImageBaseCandidates(source()), [
-    "https://www.zoramedia.top/t/p",
-    "https://www.zoramedia.top/img/t/p",
-  ]);
-  assert.deepEqual(tmdbImageBaseCandidates(source({ base_url: "http://192.168.3.88:19998/3" })), [
-    "http://192.168.3.88:19998/t/p",
-    "http://192.168.3.88:19998/img/t/p",
-  ]);
-  assert.deepEqual(tmdbImageBaseCandidates(source({ base_url: "https://api.themoviedb.org/3" })), [
-    "https://image.tmdb.org/t/p",
-  ]);
+test("image bases always default to the official TMDB CDN, with an explicit admin override", () => {
+  for (const base_url of [
+    "https://www.zoramedia.top/3",
+    "http://192.168.3.88:19998/3",
+    "https://tmdbapi.zoramedia.top/3",
+    "https://api.themoviedb.org/3",
+  ]) {
+    assert.deepEqual(tmdbImageBaseCandidates(source({ base_url })), ["https://image.tmdb.org/t/p"]);
+  }
   assert.deepEqual(
     tmdbImageBaseCandidates(source({ image_base_url: "http://192.168.3.88:19998/t/p/" })),
     ["http://192.168.3.88:19998/t/p"],
