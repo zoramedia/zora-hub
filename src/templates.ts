@@ -284,7 +284,7 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <div class="field"><label>Access Token</label><input name="re0_access_token" type="password" placeholder="${source?.has_re0_access ? "已设置（留空保持不变）" : "OAuth 授权得到的 access_token"}" autocomplete="off"></div>
     <div class="field"><label>Refresh Token</label><input name="re0_refresh_token" type="password" placeholder="${source?.has_re0_refresh ? "已设置（留空保持不变）" : "OAuth 授权得到的 refresh_token"}" autocomplete="off"></div>
     <div class="field"><label>代理</label><select name="re0_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
-    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的 RE0 资源会消耗积分）</label>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${type === "re0" && source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的 RE0 资源会消耗积分）</label>
     <p class="note">直连 RE0 OpenAPI：请求带 X-API-Key=应用 Secret 和 Bearer access_token，access_token 过期时用 refresh_token 自动刷新。RE0 需要代理时在「代理」下拉选择（在「设置 → 片源代理」维护多个）。需要 mediaContext.tmdbId。</p>
   </fieldset>
   <fieldset data-source-fields="dian" style="border:0;padding:0;margin:0;${type === "dian" ? "" : ";display:none"}">
@@ -292,7 +292,7 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <div class="row"><div class="field"><label>癫影邮箱</label><input name="dian_email" value="${type === "dian" ? escapeHtml(source?.dian_email || "") : ""}" autocomplete="off"></div><div class="field"><label>癫影密码</label><input name="dian_password" type="password" placeholder="${source?.has_dian_password ? "已设置（留空保持不变）" : "癫影登录密码"}" autocomplete="new-password"></div></div>
     <div class="field"><label>癫影 Cookie（可选）</label><input name="dian_cookie" type="password" placeholder="${source?.has_dian_cookie ? "已设置（留空保持不变）" : "浏览器登录后复制 Cookie；站点要求 Turnstile 人机验证时用"}" autocomplete="off"></div>
     <div class="field"><label>代理</label><select name="dian_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
-    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的癫影资源会消耗积分）</label>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${type === "dian" && source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的癫影资源会消耗积分）</label>
     <p class="note">直连癫影网页 API：浏览器证明 + ECDSA P-256 请求签名，再调 /resource-detail 和 /unlock。需要 mediaContext.tmdbId。若站点要求 Turnstile 人机验证，自动登录会失败；这时请用浏览器登录后，把 Cookie 粘贴到上面的 Cookie 字段。</p>
   </fieldset>
   <div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">${isNew ? "添加片源" : "保存片源"}</button><a class="btn ghost" href="/admin/sources">取消</a></div>
