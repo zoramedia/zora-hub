@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ADMIN_PASSWORD, ADMIN_USERNAME, DB_PATH, INITIAL_ACCESS_KEY } from "./config.js";
-import { decryptText, encryptText, hashPassword, randomToken } from "./crypto.js";
+import { decryptText, encryptJson, encryptText, hashPassword, randomToken } from "./crypto.js";
 
 // SQLite is built into Node (node:sqlite) — no native package, no extra service.
 // All timestamps are stored as ISO-8601 UTC strings so they sort correctly as TEXT
@@ -213,6 +213,29 @@ export async function initDb(): Promise<void> {
   const groups = await query<{ count: number }>("SELECT count(*) AS count FROM hub_groups");
   if (Number(groups[0]?.count ?? 0) === 0) {
     await query("INSERT INTO hub_groups (slug, name, description) VALUES ('v1', '默认组', 'Zora 主模型组，组内按顺序故障切换'), ('v2', '备用组', '第二模型组')");
+  }
+  // First-run default magnet sources: TPB (Apibay) and 纸鸢磁力 are keyless and usable
+  // without any account setup. Remember that this seed already ran so a later manual
+  // delete or disable is never undone on restart.
+  if ((await getSetting("migration.default_magnet_sources_v1")) === null) {
+    const existingTypes = new Set((await query<{ type: string }>("SELECT DISTINCT type FROM hub_sources")).map((row) => row.type));
+    const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
+    let sortOrder = Number(orderRow?.next ?? 0);
+    const defaults = [
+      { slug: "apibay", name: "TPB (Apibay) · apibay.org", type: "apibay", baseUrl: "https://apibay.org", creds: {}, timeoutMs: 20000 },
+      { slug: "kiteyuan", name: "纸鸢磁力 · magnet.kiteyuan.info", type: "kiteyuan", baseUrl: "https://magnet.kiteyuan.info/api/v1", creds: { maxEngines: 4 }, timeoutMs: 20000 },
+    ];
+    for (const source of defaults) {
+      if (existingTypes.has(source.type)) continue;
+      if (await one("SELECT 1 FROM hub_sources WHERE slug = $1", [source.slug])) continue;
+      await query(
+        "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ($1,$2,$3,$4,$5,1,$6,100,$7)",
+        [source.slug, source.name, source.type, source.baseUrl, encryptJson(source.creds), source.timeoutMs, sortOrder],
+      );
+      existingTypes.add(source.type);
+      sortOrder += 1;
+    }
+    await setSetting("migration.default_magnet_sources_v1", "1");
   }
 }
 

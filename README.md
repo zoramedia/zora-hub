@@ -13,7 +13,7 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 | 能力 | Zora 中填写 | 说明 |
 | --- | --- | --- |
 | 模型网关 | `http://<hub>:26791/v1`，Model ID 填 `auto` | 每个路由组一个 OpenAI Chat Completions 兼容地址，组内模型按顺序故障转移 |
-| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / 海搜 / TG 频道 / 观影 / 不太灵 / RE0 / 癫影 聚合成一个 Zora Connector v1 连接器 |
+| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / TPB (Apibay) / 海搜 / TG 频道 / 观影 / 不太灵 / RE0 / 癫影 聚合成一个 Zora Connector v1 连接器 |
 | TMDB API 代理 | `http://<hub>:26791/3` | 按顺序尝试多个 TMDB 源，支持 API Key / Bearer / 无认证 |
 | TMDB 图片代理 | `http://<hub>:26791/img/t/p` | 匿名访问，默认直接回源官方 `image.tmdb.org/t/p`；显式 `image_base_url` 可覆盖，带 24 小时缓存头 |
 | 外部库 Webhook 总线 | `http://<hub>:26791/webhook/library-landed` | 一次回调分发给所有启用的 Emby / Jellyfin / Plex / 自定义 Webhook |
@@ -127,7 +127,9 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 
 - **模型池**：统一维护所有上游模型。常用厂商有预设（自动填 Base URL、协议、默认模型）；支持 OpenAI 兼容与 Anthropic 原生协议，超时默认 30 秒，可加额外请求头。
 - **路由组**：每个组暴露 `{hub}/<slug>`（默认 `v1`、`v2`）。在组详情里把模型加入故障转移链，拖拽排序后点**保存顺序**；只尝试已启用的组和模型。
-- **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet，新建后需手动勾选启用）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
+ - **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet）、TPB (Apibay)（magnet）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
+ - **默认片源**：数据库首次初始化（或旧库升级后首次启动）会内置启用两个免账号片源：**TPB (Apibay)**（`https://apibay.org`，magnet）与**纸鸢磁力**（`https://magnet.kiteyuan.info/api/v1`，magnet，默认 4 个引擎）。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
+ - **TPB (Apibay)**：直接请求 `https://apibay.org/q.php?q=<关键词>&cat=0`（无鉴权、无分页），过滤 `id=0` 的无结果哨兵，把 `size/seeders/leechers/added` 转成数字，磁力链用 `info_hash + 标题` 本地拼装。**只支持英文 / 罗马音关键词**：纯中文关键词不请求上游并返回 `unsupported_context`；中英混合查询会与 `q=%` 的默认列表比对，命中兜底列表时按 0 条处理。上游有频率限制，不要高频调用。
 - **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口`），TG 源里的「代理」下拉选择一个。
 - **观影（直接对接）**：站点地址 + 观影账号密码；自带 PoW 自动计算与自动登录。站点要求点选验证码时，在浏览器登录后把 Cookie 粘贴到该来源的「观影 Cookie」字段。
 - **不太灵（直接对接）**：站点地址 + access_token（VIP Token）；调用 getVideoList / getVideoDetail。遇到 GoEdge WAF 滑块时需要浏览器通道（报错提示）。
@@ -197,12 +199,12 @@ src/
 ## 已知限制
 
 - 单管理员：无多用户、权限或改密界面；`HUB_ADMIN_PASSWORD` 只在首次初始化时生效。
-- 后台片源表单目前提供 PanSou、Prowlarr、纸鸢磁力、海搜、TG 频道、观影、不太灵、RE0、癫影；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
+ - 后台片源表单目前提供 PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、海搜、TG 频道、观影、不太灵、RE0、癫影；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
 - 片源的 `timeout_ms` / `max_results` 新建后固定为 20000 / 100，后台表单暂不提供修改。
 - Anthropic 兼容层只覆盖文本与工具调用，多模态内容块、`response_format` 等不转发，`max_tokens` 默认 8192。
 - 流式故障转移只在首个事件前可切换。
 - 模型厂商预设是静态列表，模型 ID 可能过期，可在编辑页手动改；调用日志无自动清理。
-- 海搜每日额度标记与纸鸢 token / 规则缓存保存在进程内存，重启后清空。
+ - 海搜每日额度标记、纸鸢 token / 规则缓存与 TPB (Apibay) 默认列表对比缓存保存在进程内存，重启后清空。
 
 ## 开源许可证与二次开发
 

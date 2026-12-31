@@ -5,7 +5,7 @@ import { query, one } from "./db.js";
 
 export const CHANNELS = ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
+export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "apibay" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
 export type FaultReason = "upstream" | "timeout" | "rate_limited" | "auth" | "protocol" | "unsupported_context" | "no_source" | "truncated";
 
 export interface SourceRow {
@@ -453,6 +453,124 @@ async function kiteyuanSearch(row: SourceRow, creds: Credentials, req: MediaRequ
   }
   const capped = hits.slice(0, row.max_results);
   if (anyFailed) return { status: "degraded", results: capped, reason: "upstream" };
+  return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
+}
+
+
+// ==================== TPB (Apibay) ====================
+
+const APIBAY_DEFAULT_BASE = "https://apibay.org";
+const APIBAY_UAS = [
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
+];
+const APIBAY_DEFAULT_TTL_MS = 10 * 60 * 1000;
+const apibayDefaultFingerprints = new Map<number, { ids: string; expiresAt: number }>();
+
+function apibayBase(row: SourceRow): string {
+  const raw = normalizeBase(row.base_url || APIBAY_DEFAULT_BASE).replace(/\/q\.php(?:[?#].*)?$/i, "");
+  return raw || APIBAY_DEFAULT_BASE;
+}
+
+function apibayHeaders(): Record<string, string> {
+  return { accept: "application/json", "user-agent": APIBAY_UAS[Math.floor(Math.random() * APIBAY_UAS.length)] || APIBAY_UAS[0]! };
+}
+
+function apibaySearchUrl(base: string, keyword: string): string {
+  // Apibay has no page/pageSize parameters; q and cat are the only query parameters.
+  return base + "/q.php?" + new URLSearchParams({ q: keyword, cat: "0" }).toString();
+}
+
+async function apibayFetchList(row: SourceRow, keyword: string, timeoutMs: number): Promise<unknown[]> {
+  const response = await fetchWithTimeout(apibaySearchUrl(apibayBase(row), keyword), { headers: apibayHeaders() }, timeoutMs);
+  if (!response.ok) throw new Error("HTTP " + response.status + " " + (await response.text()).slice(0, 200));
+  const data = await response.json();
+  if (!Array.isArray(data)) throw new Error("Apibay returned malformed response");
+  return data;
+}
+
+export function apibaySupportsKeyword(keyword: string): boolean {
+  // Apibay drops non-ASCII terms: a Chinese-only query becomes an empty query and returns
+  // a fixed default popularity list. Only ASCII alphanumeric terms can match anything.
+  return /[A-Za-z0-9]/.test(keyword);
+}
+
+function apibayFingerprint(items: unknown[]): string {
+  return items.map((item) => {
+    const row = record(item);
+    return row ? String(row.id ?? "") + ":" + str(row.info_hash).toLowerCase() : "";
+  }).join("|");
+}
+
+async function apibayIsDefaultList(row: SourceRow, keyword: string, items: unknown[], timeoutMs: number): Promise<boolean> {
+  // Any query with a non-ASCII term may collapse to Apibay's empty-query default list;
+  // a full page can also happen to be exactly that list. Compare it with q=%.
+  if (!/[^\x00-\x7F]/.test(keyword) && items.length < 100) return false;
+  let cached = apibayDefaultFingerprints.get(row.id);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    try {
+      const baseline = await apibayFetchList(row, "%", timeoutMs);
+      if (baseline.length === 0) return false;
+      cached = { ids: apibayFingerprint(baseline), expiresAt: Date.now() + APIBAY_DEFAULT_TTL_MS };
+      apibayDefaultFingerprints.set(row.id, cached);
+    } catch {
+      return false;
+    }
+  }
+  return apibayFingerprint(items) === cached.ids;
+}
+
+function apibayNonNegativeInt(value: unknown): number {
+  const parsed = typeof value === "number" ? value : Number(String(value ?? "").trim());
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+function apibayPostedAt(value: unknown): string | undefined {
+  const seconds = apibayNonNegativeInt(value);
+  if (!seconds) return undefined;
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+async function apibaySearch(row: SourceRow, _creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  if (req.channels?.length && !req.channels.includes("magnet")) return { status: "ok", results: [] };
+  const keyword = req.keyword.trim();
+  if (!keyword) return replyFault("protocol");
+  if (!apibaySupportsKeyword(keyword)) return { status: "degraded", results: [], reason: "unsupported_context" };
+  const data = await apibayFetchList(row, keyword, row.timeout_ms);
+  // No-results is a one-item sentinel array (id 0, name "No results returned"), never an empty array.
+  if (data.length === 1) {
+    const only = record(data[0]);
+    if (only && (String(only.id ?? "") === "0" || str(only.name).trim() === "No results returned")) return { status: "ok", results: [] };
+  }
+  if (await apibayIsDefaultList(row, keyword, data, row.timeout_ms)) return { status: "ok", results: [] };
+  const seen = new Set<string>();
+  const hits: MediaHit[] = [];
+  for (const raw of data) {
+    const item = record(raw);
+    if (!item) continue;
+    const name = str(item.name).trim();
+    const infoHash = str(item.info_hash).trim();
+    if (String(item.id ?? "") === "0" || name === "No results returned") continue;
+    if (!/^[0-9a-fA-F]{40}$/.test(infoHash) || /^0+$/.test(infoHash)) continue;
+    const key = infoHash.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = name || "(无标题)";
+    const sizeBytes = apibayNonNegativeInt(item.size);
+    const seeders = apibayNonNegativeInt(item.seeders);
+    const leechers = apibayNonNegativeInt(item.leechers);
+    const postedAt = apibayPostedAt(item.added);
+    hits.push({
+      kind: "magnet", infoHash, title, seeders, leechers,
+      ...(sizeBytes > 0 ? { sizeBytes } : {}), ...(postedAt ? { postedAt } : {}),
+      url: `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(title)}`,
+    });
+  }
+  const capped = hits.slice(0, row.max_results);
   return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
 }
 
@@ -1452,6 +1570,7 @@ export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<M
     else if (row.type === "pansou") reply = await panSouSearch(row, creds, req);
     else if (row.type === "prowlarr") reply = await prowlarrSearch(row, creds, req);
     else if (row.type === "kiteyuan") reply = await kiteyuanSearch(row, creds, req);
+    else if (row.type === "apibay") reply = await apibaySearch(row, creds, req);
     else if (row.type === "haisou") reply = await haisouSearch(row, creds, req);
     else if (row.type === "tg") reply = await tgSearch(row, creds, req);
     else if (row.type === "gy") reply = await gySearch(row, creds, req);
@@ -1480,6 +1599,7 @@ const TYPE_CAPS: Record<SourceType, { media: Channel[]; subtitles: "none" | "tex
   haisou: { media: ["quark", "uc", "115", "tianyi", "123", "guangya"], subtitles: "none" },
   prowlarr: { media: ["magnet"], subtitles: "none" },
   kiteyuan: { media: ["magnet"], subtitles: "none" },
+  apibay: { media: ["magnet"], subtitles: "none" },
   tg: { media: ["115", "magnet"], subtitles: "none" },
   gy: { media: ["115", "magnet"], subtitles: "none" },
   mukaku: { media: ["115", "magnet"], subtitles: "none" },
@@ -1588,6 +1708,13 @@ export async function probeSource(row: SourceRow): Promise<{ ok: boolean; messag
       const caps: SourceCaps = { ...TYPE_CAPS.dian };
       await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
       return { ok: true, message: "癫影检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "apibay") {
+      // Health check per the Apibay integration doc: q=test&cat=0 with a 5 second cap.
+      await apibayFetchList(row, "test", Math.min(row.timeout_ms || 5000, 5000));
+      const caps: SourceCaps = { ...TYPE_CAPS.apibay };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "TPB (Apibay) 检测通过", caps, latencyMs: Date.now() - started };
     }
     const reply = await kiteyuanSearch(row, creds, { keyword: "test", channels: ["magnet"] });
     if (reply.status === "fault") throw new Error("纸鸢磁力检测失败");
