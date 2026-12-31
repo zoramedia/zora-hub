@@ -610,7 +610,7 @@ docker compose exec -T app ls -l /app/data/zora-hub.sqlite
 - **模型组路径**：默认 `v1`；用户建了其他路由组就填那个组名（例如 `v2`），不要带斜杠。勾选「模型优先走 Hub」后，Zora 会自动用 `{Hub地址}/{模型组路径}` 作为模型接口，并把 Model ID 自动设为 `auto`；不需要把 Zora 的主模型改成手动 `auto`，本机模型配置会保留为回退。
 - **Hub 超时**：保持默认 `15000` 毫秒即可。
 - **优先使用范围**：三个开关分别是「模型优先走 Hub」「片源同时使用 Hub 和本机」「TMDB 优先走 Hub」→ 点「保存」→ 点「测试连接」。默认三项都是勾选的。
-- **不用先配齐也能用（MVP）**：Hub 新装有 4 个默认片源和 1 个默认 TMDB 源；模型池可以以后再添加。若 Hub 没有可用模型 / TMDB 源，Zora 会自动改用本机配置，模型组 `v1` 添加模型后自动优先走 Hub。
+- **不用先配齐也能用（MVP）**：Hub 新装有 2 个默认片源和 1 个默认 TMDB 源；模型池可以以后再添加。若 Hub 没有可用模型 / TMDB 源，Zora 会自动改用本机配置，模型组 `v1` 添加模型后自动优先走 Hub。
 - **Webhook（可选）**：要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」点 `+`，勾选「使用聚合网关 webhook」（无需填 URL）；再到 Hub 的「外部库 Webhooks」维护 Emby / Jellyfin / Plex / 自定义目标。
 - **回退说明**：模型与 TMDB 优先走 Hub，Hub 没配置或失败时自动回退 Zora 本机配置；片源同时使用 Zora 本机配置和 Hub 配置并合并结果。不配置 Hub 不影响 Zora 正常使用。
 - **二次开发**：Zora Hub 采用 MIT 开源许可，可自行修改、二次开发；尤其适合按 Hub 后台「片源」页的《片源开发规范》适配自己的片源。源码地址：https://github.com/zoramedia/zora-hub 。普通安装不需要 clone 源码。
@@ -640,7 +640,7 @@ Zora Hub 聚合网关
 - 统一访问 Key：<HUB_ACCESS_KEY>（zh_ 开头，已自动写入 Zora）
 - 模型组路径：v1；「模型优先走 Hub」「片源同时使用 Hub 和本机」「TMDB 优先走 Hub」三个开关全部打开
 
-已启用 MVP：默认片源 TPB (Apibay)、纸鸢磁力、Sukebei、U3C3；Hub 与本机片源合并使用。
+已启用 MVP：默认片源 TPB (Apibay)、纸鸢磁力；Hub 与本机片源合并使用。
 模型/TMDB：Hub 没配置或请求失败自动用 Zora 自己的配置；到 Hub「模型池」添加模型并加入 v1 后自动优先走 Hub。
 更新：Zora Web 在页面「设置 → 软件更新」点「检查更新 → 立即更新」；updater / Hub 用 <INSTALL_DIR>/update.sh（不带参数更新两者）。
 提示：要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。

@@ -110,4 +110,4 @@ curl -fsS -H "Authorization: Bearer <统一访问Key>" http://127.0.0.1:<HUB_POR
 
 选择一起安装 Hub 时，`install.sh` 会先部署 Hub，再部署 Zora；Zora 的 `.env` 写入 `ZORA_HUB_BASE_URL`、`ZORA_HUB_ACCESS_KEY`、`ZORA_HUB_MODEL_GROUP=v1` 与三个 `ZORA_HUB_USE_* =1` 开关。
 
-装完打开 Zora 就是 MVP：4 个默认片源已启用，TMDB 和模型有本机/默认回退；不用再进「聚合网关」手填。页面里的三个开关仍可手动改；模型/TMDB 在 Hub 没配置或请求失败时用自己的配置，片源 = 本机配置 + Hub 配置合并使用。
+装完打开 Zora 就是 MVP：2 个默认片源已启用，TMDB 和模型有本机/默认回退；不用再进「聚合网关」手填。页面里的三个开关仍可手动改；模型/TMDB 在 Hub 没配置或请求失败时用自己的配置，片源 = 本机配置 + Hub 配置合并使用。

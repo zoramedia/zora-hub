@@ -673,7 +673,7 @@ cat <<EOF
 - 开关：「模型优先走 Hub」「片源同时使用 Hub 和本机」「TMDB 优先走 Hub」全部打开
 
 开箱即用 MVP：
-- 默认片源已启用：TPB (Apibay)、纸鸢磁力、Sukebei、U3C3；Hub 与本机片源会一起使用。
+- 默认片源已启用：TPB (Apibay)、纸鸢磁力；Hub 与本机片源会一起使用。
 - TMDB：Hub 默认 TMDB 可用；Hub 没配置 TMDB 时自动用 Zora 自己的。
 - 模型：Hub 还没有可用模型时自动用 Zora 自己的；到 Hub「模型池」添加模型并加入 v1 后自动优先走 Hub。
 - 可选：在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。

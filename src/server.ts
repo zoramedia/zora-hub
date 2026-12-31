@@ -415,9 +415,9 @@ async function readSourceProxies(): Promise<SourceProxy[]> {
   } catch { return []; }
 }
 
-const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "apibay", "sukebei", "u3c3", "haisou", "tg", "gy", "mukaku", "re0", "dian"] as const;
+const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "apibay", "haisou", "tg", "gy", "mukaku", "re0", "dian"] as const;
 type HubSourceType = (typeof HUB_SOURCE_TYPES)[number];
-const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", sukebei: "Sukebei", u3c3: "U3C3", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
+const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
 
 function isHubSourceType(value: string): value is HubSourceType {
   return (HUB_SOURCE_TYPES as readonly string[]).includes(value);
@@ -483,15 +483,13 @@ function sourceBaseInput(body: Record<string, unknown>, type: HubSourceType): st
   if (type === "re0") return field(body, "re0_url");
   if (type === "dian") return field(body, "dian_url");
   if (type === "apibay") return field(body, "apibay_url");
-  if (type === "sukebei") return field(body, "sukebei_url");
-  if (type === "u3c3") return field(body, "u3c3_url");
   return field(body, "kiteyuan_url");
 }
 
 function normalizeSourceBase(raw: string, type: HubSourceType): string | null {
   let value = raw.trim();
   if (!value) return null;
-  if (["pansou", "gy", "mukaku", "re0", "dian", "apibay", "sukebei", "u3c3"].includes(type) && !value.includes("://")) value = "https://" + value;
+  if (["pansou", "gy", "mukaku", "re0", "dian", "apibay"].includes(type) && !value.includes("://")) value = "https://" + value;
   try {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return null;
@@ -584,7 +582,7 @@ function buildSourceCredentials(type: HubSourceType, body: Record<string, unknow
     const dianCookie = String(body.dian_cookie || "").trim() || (typeof existing.dianCookie === "string" ? existing.dianCookie : "");
     return { creds: { dianEmail: email, dianPassword: password, ...(dianCookie ? { dianCookie } : {}), autoUnlock: boolField(body, "auto_unlock"), ...(proxy ? { proxy } : {}) } };
   }
-  if (type === "apibay" || type === "sukebei" || type === "u3c3") return { creds: {} };
+  if (type === "apibay") return { creds: {} };
   const parsed = Number(field(body, "max_engines") || existing.maxEngines || 4);
   const maxEngines = Number.isFinite(parsed) ? Math.max(1, Math.min(6, Math.round(parsed))) : 4;
   return { creds: { maxEngines }, enabled: boolField(body, "enabled") };
@@ -601,8 +599,6 @@ fastify.post("/admin/sources", async (request, reply) => {
   let baseRaw = sourceBaseInput(body, type);
   if (type === "kiteyuan" && !baseRaw) baseRaw = "https://magnet.kiteyuan.info/api/v1";
   if (type === "apibay" && !baseRaw) baseRaw = "https://apibay.org";
-  if (type === "sukebei" && !baseRaw) baseRaw = "https://sukebei.nyaa.si";
-  if (type === "u3c3" && !baseRaw) baseRaw = "https://u3c3.com";
   const baseUrl = normalizeSourceBase(baseRaw, type);
   if (!baseUrl) return redirect(reply, "/admin/sources/new", { err: "请填写有效的服务地址" });
   const built = buildSourceCredentials(type, body, {});
@@ -629,8 +625,6 @@ fastify.post("/admin/sources/:id", async (request, reply) => {
   let baseRaw = sourceBaseInput(body, type);
   if (type === "kiteyuan" && !baseRaw) baseRaw = "https://magnet.kiteyuan.info/api/v1";
   if (type === "apibay" && !baseRaw) baseRaw = "https://apibay.org";
-  if (type === "sukebei" && !baseRaw) baseRaw = "https://sukebei.nyaa.si";
-  if (type === "u3c3" && !baseRaw) baseRaw = "https://u3c3.com";
   const baseUrl = normalizeSourceBase(baseRaw, type);
   if (!baseUrl) return redirect(reply, `/admin/sources/${id}`, { err: "请填写有效的服务地址" });
   const existingCreds = type === existing.type ? decryptJson<Record<string, unknown>>(existing.credentials_enc, {}) : {};

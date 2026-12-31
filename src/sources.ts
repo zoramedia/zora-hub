@@ -6,7 +6,7 @@ import { proxyTmdbRequest } from "./tmdb-proxy.js";
 
 export const CHANNELS = ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "apibay" | "sukebei" | "u3c3" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
+export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "apibay" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
 export type FaultReason = "upstream" | "timeout" | "rate_limited" | "auth" | "protocol" | "unsupported_context" | "no_source" | "truncated";
 
 export interface SourceRow {
@@ -632,282 +632,6 @@ async function apibaySearch(row: SourceRow, _creds: Credentials, req: MediaReque
   return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
 }
 
-
-// ==================== HTML helpers for magnet index sites ====================
-
-interface ParsedHtmlAnchor { href: string; title: string; text: string; }
-
-function decodeHtmlText(value: string): string {
-  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", hellip: "…", ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”" };
-  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (whole, code: string) => {
-    if (code[0] === "#") {
-      const num = code[1] === "x" || code[1] === "X" ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
-      if (Number.isInteger(num) && num > 0 && num <= 0x10ffff) {
-        try { return String.fromCodePoint(num); } catch { return whole; }
-      }
-      return whole;
-    }
-    return named[code.toLowerCase()] ?? whole;
-  });
-}
-
-function htmlAttributes(source: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const re = /([^\s=<>\/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source))) {
-    const name = match[1]!.toLowerCase();
-    attrs[name] = decodeHtmlText(match[2] ?? match[3] ?? match[4] ?? "");
-  }
-  return attrs;
-}
-
-function parseHtmlAnchors(html: string): ParsedHtmlAnchor[] {
-  const out: ParsedHtmlAnchor[] = [];
-  const re = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html))) {
-    const attrs = htmlAttributes(match[1]!);
-    const text = decodeHtmlText(stripTags(match[2]!)).replace(/\s+/g, " ").trim();
-    out.push({ href: attrs.href ?? "", title: attrs.title ?? "", text });
-  }
-  return out;
-}
-
-function htmlCellText(cellHtml: string): string {
-  return decodeHtmlText(stripTags(cellHtml)).replace(/\s+/g, " ").trim();
-}
-
-function htmlCellsOf(rowHtml: string): string[] {
-  const cells: string[] = [];
-  const re = /<td\b[^>]*>([\s\S]*?)<\/td\s*>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(rowHtml))) cells.push(match[1]!);
-  return cells;
-}
-
-function htmlRowsIn(html: string): string[] {
-  const rows: string[] = [];
-  const re = /<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html))) rows.push(match[1]!);
-  return rows;
-}
-
-function parseTorrentSizeText(text: string): number | undefined {
-  // Nyaa writes "88.1 MiB" and U3C3 writes "1.13GB"; both resolve to the same K/M/G/T/P units.
-  const match = /^\s*([\d.]+)\s*([KMGTP])?/i.exec(text);
-  if (!match) return undefined;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value)) return undefined;
-  const factors: Record<string, number> = { "": 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4, P: 1024 ** 5 };
-  return Math.floor(value * (factors[(match[2] ?? "").toUpperCase()] ?? 1));
-}
-
-function htmlNonNegativeInt(text: string): number {
-  const parsed = Number.parseInt(text.replace(/,/g, "").trim(), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-function infoHashFromMagnet(magnet: string): string {
-  const match = /btih[:=]([0-9a-fA-F]{40}|[A-Z2-7]{32})/i.exec(magnet);
-  return match ? match[1]!.toLowerCase() : "";
-}
-
-async function fetchHtmlWithRetry(url: string, timeoutMs: number, retries: number, minLength = 0): Promise<string> {
-  let lastError: unknown = new Error("empty HTML response");
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    try {
-      const response = await fetchWithTimeout(url, { headers: { accept: "text/html,application/xhtml+xml", "user-agent": randomDesktopUserAgent() } }, timeoutMs);
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      const body = await response.text();
-      if (body.length < minLength) throw new Error("short HTML response");
-      return body;
-    } catch (error) {
-      lastError = error;
-      if (attempt < retries) await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-// ==================== Sukebei ====================
-
-const SUKEBEI_DEFAULT_BASE = "https://sukebei.nyaa.si";
-
-function sukebeiSearchUrl(base: string, keyword: string): string {
-  const params = new URLSearchParams();
-  params.set("f", "0");
-  params.set("c", "0_0");
-  params.set("q", keyword);
-  params.set("p", "1");
-  return base + "/?" + params.toString();
-}
-
-function sukebeiTableBody(html: string): string | null {
-  const re = /<table\b([^>]*)>([\s\S]*?)<\/table\s*>/gi;
-  let first: string | null = null;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html))) {
-    if (first === null) first = match[2]!;
-    const classes = (htmlAttributes(match[1]!).class ?? "").split(/\s+/);
-    if (classes.includes("table")) return match[2]!;
-  }
-  return first;
-}
-
-export function parseSukebeiHtml(html: string): MediaHit[] {
-  const clean = html.replace(/<!--[\s\S]*?-->/g, "");
-  const table = sukebeiTableBody(clean);
-  if (!table) return [];
-  const hits: MediaHit[] = [];
-  const seen = new Set<string>();
-  for (const row of htmlRowsIn(table)) {
-    const cells = htmlCellsOf(row);
-    if (cells.length < 4) continue;
-    const anchors = parseHtmlAnchors(row);
-    let magnet = anchors.find((anchor) => anchor.href.toLowerCase().startsWith("magnet:"))?.href ?? "";
-    if (!magnet) {
-      const fallback = /magnet:\?[^\s"'<>]+/i.exec(row);
-      if (fallback) magnet = decodeHtmlText(fallback[0]);
-    }
-    if (!magnet) continue;
-    const infoHash = infoHashFromMagnet(magnet);
-    if (!infoHash || seen.has(infoHash)) continue;
-    seen.add(infoHash);
-    const titleAnchor = parseHtmlAnchors(cells[1]!) [0];
-    let title = (titleAnchor?.text ?? "").trim() || (titleAnchor?.title ?? "").trim() || htmlCellText(cells[1]!).trim();
-    if (!title) title = "(无标题)";
-    const sizeBytes = parseTorrentSizeText(htmlCellText(cells[3]!));
-    const dateText = htmlCellText(cells[4] ?? "");
-    const seeders = htmlNonNegativeInt(htmlCellText(cells[5] ?? ""));
-    const leechers = htmlNonNegativeInt(htmlCellText(cells[6] ?? ""));
-    hits.push({
-      kind: "magnet", infoHash, title, seeders, leechers,
-      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-      ...(dateText ? { postedAt: dateText } : {}),
-      url: magnet,
-    });
-  }
-  return hits;
-}
-
-async function sukebeiSearch(row: SourceRow, _creds: Credentials, req: MediaRequest): Promise<MediaReply> {
-  if (req.channels?.length && !req.channels.includes("magnet")) return { status: "ok", results: [] };
-  const keyword = req.keyword.trim();
-  if (!keyword) return replyFault("protocol");
-  const base = normalizeBase(row.base_url || SUKEBEI_DEFAULT_BASE);
-  const html = await fetchHtmlWithRetry(sukebeiSearchUrl(base, keyword), row.timeout_ms, 1);
-  const hits = parseSukebeiHtml(html);
-  const capped = hits.slice(0, row.max_results);
-  return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
-}
-
-// ==================== U3C3 ====================
-
-const U3C3_DEFAULT_BASE = "https://u3c3.com";
-const U3C3_MIRRORS = ["https://u3c3.com", "https://www.u3c3.com", "https://u3c3.com.atlaq.com"];
-const U3C3_FALLBACK_TOKEN = "jqimbiux";
-const u3c3HealthyMirrors = new Map<number, string>();
-
-export function u3c3TokenFromHtml(html: string): string {
-  const index = html.indexOf("function search21()");
-  const segment = index >= 0 ? html.slice(index, index + 600) : "";
-  const re = /^\s*var\s+\w+\s*=\s*"([a-z0-9]+)"/gmi;
-  let last = "";
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(segment))) last = match[1] ?? "";
-  return last || U3C3_FALLBACK_TOKEN;
-}
-
-export function u3c3Relevant(title: string, keyword: string): boolean {
-  const t = (title || "").toLowerCase();
-  const k = keyword.trim().toLowerCase();
-  if (k && t.includes(k)) return true;
-  let parts = k.split(/[\s_-]+/).filter((part) => part.length >= 3);
-  if (parts.length === 0) parts = [k];
-  return parts.some((part) => part.length > 0 && t.includes(part));
-}
-
-function u3c3MirrorList(row: SourceRow): string[] {
-  const primary = normalizeBase(row.base_url || U3C3_DEFAULT_BASE);
-  return [...new Set([primary, ...U3C3_MIRRORS])];
-}
-
-function u3c3SearchUrl(mirror: string, keyword: string, token: string): string {
-  const q = "search2=" + encodeURIComponent(token) + "&search=" + encodeURIComponent(keyword);
-  return mirror + "/?" + q;
-}
-
-export function parseU3c3Html(html: string, keyword: string): MediaHit[] {
-  const clean = html.replace(/<!--[\s\S]*?-->/g, "");
-  const hits: MediaHit[] = [];
-  const seen = new Set<string>();
-  for (const row of htmlRowsIn(clean)) {
-    const anchors = parseHtmlAnchors(row);
-    const magnetAnchor = anchors.find((anchor) => anchor.href.toLowerCase().startsWith("magnet:"));
-    if (!magnetAnchor) continue;
-    const infoHash = infoHashFromMagnet(magnetAnchor.href);
-    if (!infoHash || seen.has(infoHash)) continue;
-    seen.add(infoHash);
-    const cells = htmlCellsOf(row);
-    const sizeText = cells[3] ? htmlCellText(cells[3]) : "";
-    const dateText = cells[4] ? htmlCellText(cells[4]) : "";
-    if (dateText.includes("2099") || sizeText.toUpperCase().replace(/\s+/g, "").includes("999GB")) continue;
-    const titleAnchor = anchors.find((anchor) => anchor.href.includes("/view?id="));
-    let title = (titleAnchor?.title ?? "").trim() || (titleAnchor?.text ?? "").trim();
-    if (!title && cells[1]) title = htmlCellText(cells[1]).trim();
-    if (!title) title = "(无标题)";
-    if (!u3c3Relevant(title, keyword)) continue;
-    const sizeBytes = parseTorrentSizeText(sizeText);
-    hits.push({
-      kind: "magnet", infoHash, title, seeders: 0, leechers: 0,
-      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-      ...(dateText ? { postedAt: dateText } : {}),
-      url: magnetAnchor.href,
-    });
-  }
-  return hits;
-}
-
-async function u3c3Search(row: SourceRow, _creds: Credentials, req: MediaRequest): Promise<MediaReply> {
-  if (req.channels?.length && !req.channels.includes("magnet")) return { status: "ok", results: [] };
-  const keyword = req.keyword.trim();
-  if (!keyword) return replyFault("protocol");
-  const mirrors = u3c3MirrorList(row);
-  const healthy = u3c3HealthyMirrors.get(row.id);
-  if (healthy) {
-    const index = mirrors.indexOf(healthy);
-    if (index > 0) {
-      mirrors.splice(index, 1);
-      mirrors.unshift(healthy);
-    }
-  }
-  const homeTimeout = Math.min(row.timeout_ms || 10000, 10000);
-  for (const mirror of mirrors) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      let homeHtml: string;
-      try {
-        homeHtml = await fetchHtmlWithRetry(mirror + "/", homeTimeout, 1);
-      } catch {
-        break; // homepage unreachable -> next mirror
-      }
-      const token = u3c3TokenFromHtml(homeHtml);
-      let pageHtml: string;
-      try {
-        pageHtml = await fetchHtmlWithRetry(u3c3SearchUrl(mirror, keyword, token), row.timeout_ms, 1, 500);
-      } catch {
-        continue; // invalid HTML -> next attempt with a fresh token
-      }
-      const hits = parseU3c3Html(pageHtml, keyword);
-      if (hits.length === 0) continue;
-      u3c3HealthyMirrors.set(row.id, mirror);
-      const capped = hits.slice(0, row.max_results);
-      return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
-    }
-  }
-  return { status: "degraded", results: [], reason: "upstream" };
-}
 
 // ==================== TG 频道 ====================
 
@@ -1905,8 +1629,6 @@ export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<M
     else if (row.type === "prowlarr") reply = await prowlarrSearch(row, creds, req);
     else if (row.type === "kiteyuan") reply = await kiteyuanSearch(row, creds, req);
     else if (row.type === "apibay") reply = await apibaySearch(row, creds, req);
-    else if (row.type === "sukebei") reply = await sukebeiSearch(row, creds, req);
-    else if (row.type === "u3c3") reply = await u3c3Search(row, creds, req);
     else if (row.type === "haisou") reply = await haisouSearch(row, creds, req);
     else if (row.type === "tg") reply = await tgSearch(row, creds, req);
     else if (row.type === "gy") reply = await gySearch(row, creds, req);
@@ -1936,8 +1658,6 @@ const TYPE_CAPS: Record<SourceType, { media: Channel[]; subtitles: "none" | "tex
   prowlarr: { media: ["magnet"], subtitles: "none" },
   kiteyuan: { media: ["magnet"], subtitles: "none" },
   apibay: { media: ["magnet"], subtitles: "none" },
-  sukebei: { media: ["magnet"], subtitles: "none" },
-  u3c3: { media: ["magnet"], subtitles: "none" },
   tg: { media: ["115", "magnet"], subtitles: "none" },
   gy: { media: ["115", "magnet"], subtitles: "none" },
   mukaku: { media: ["115", "magnet"], subtitles: "none" },
@@ -2053,36 +1773,6 @@ export async function probeSource(row: SourceRow): Promise<{ ok: boolean; messag
       const caps: SourceCaps = { ...TYPE_CAPS.apibay };
       await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
       return { ok: true, message: "TPB (Apibay) 检测通过", caps, latencyMs: Date.now() - started };
-    }
-    if (row.type === "sukebei") {
-      try {
-        await fetchHtmlWithRetry(normalizeBase(row.base_url || SUKEBEI_DEFAULT_BASE) + "/", Math.min(row.timeout_ms || 5000, 5000), 0, 1);
-      } catch {
-        throw new Error("Sukebei 首页不可达");
-      }
-      const caps: SourceCaps = { ...TYPE_CAPS.sukebei };
-      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
-      return { ok: true, message: "Sukebei 检测通过", caps, latencyMs: Date.now() - started };
-    }
-    if (row.type === "u3c3") {
-      const mirrors = u3c3MirrorList(row);
-      const healthy = u3c3HealthyMirrors.get(row.id);
-      if (healthy) {
-        const index = mirrors.indexOf(healthy);
-        if (index > 0) { mirrors.splice(index, 1); mirrors.unshift(healthy); }
-      }
-      let working: string | null = null;
-      for (const mirror of mirrors) {
-        try {
-          const home = await fetchHtmlWithRetry(mirror + "/", Math.min(row.timeout_ms || 5000, 5000), 0, 1);
-          if (u3c3TokenFromHtml(home)) { working = mirror; break; }
-        } catch { /* try the next mirror */ }
-      }
-      if (!working) throw new Error("U3C3 首页不可达");
-      u3c3HealthyMirrors.set(row.id, working);
-      const caps: SourceCaps = { ...TYPE_CAPS.u3c3 };
-      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
-      return { ok: true, message: "U3C3 检测通过", caps, latencyMs: Date.now() - started };
     }
     const reply = await kiteyuanSearch(row, creds, { keyword: "test", channels: ["magnet"] });
     if (reply.status === "fault") throw new Error("纸鸢磁力检测失败");
