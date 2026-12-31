@@ -392,9 +392,9 @@ async function readSourceProxies(): Promise<SourceProxy[]> {
   } catch { return []; }
 }
 
-const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "haisou", "tg"] as const;
+const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "haisou", "tg", "gy", "mukaku", "re0", "dian"] as const;
 type HubSourceType = (typeof HUB_SOURCE_TYPES)[number];
-const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜", tg: "TG 频道" };
+const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
 
 function isHubSourceType(value: string): value is HubSourceType {
   return (HUB_SOURCE_TYPES as readonly string[]).includes(value);
@@ -412,6 +412,19 @@ function sourceFormView(source: SourceRow) {
     max_engines: typeof creds.maxEngines === "number" ? creds.maxEngines : 4,
     tg_channels: typeof creds.channels === "string" ? creds.channels : "",
     tg_proxy: typeof creds.proxy === "string" ? creds.proxy : "",
+    proxy: typeof creds.proxy === "string" ? creds.proxy : "",
+    gy_username: typeof creds.username === "string" ? creds.username : "",
+    has_gy_password: typeof creds.password === "string" && creds.password !== "",
+    has_gy_cookie: typeof creds.gyCookie === "string" && creds.gyCookie !== "",
+    has_mukaku_token: typeof creds.mukakuToken === "string" && creds.mukakuToken !== "",
+    re0_client_id: typeof creds.re0ClientId === "string" ? creds.re0ClientId : "",
+    has_re0_secret: typeof creds.re0ClientSecret === "string" && creds.re0ClientSecret !== "",
+    has_re0_access: typeof creds.re0AccessToken === "string" && creds.re0AccessToken !== "",
+    has_re0_refresh: typeof creds.re0RefreshToken === "string" && creds.re0RefreshToken !== "",
+    auto_unlock: creds.autoUnlock === true,
+    dian_email: typeof creds.dianEmail === "string" ? creds.dianEmail : "",
+    has_dian_password: typeof creds.dianPassword === "string" && creds.dianPassword !== "",
+    has_dian_cookie: typeof creds.dianCookie === "string" && creds.dianCookie !== "",
   };
 }
 
@@ -442,13 +455,17 @@ function sourceBaseInput(body: Record<string, unknown>, type: HubSourceType): st
   if (type === "prowlarr") return field(body, "prowlarr_url");
   if (type === "haisou") return "https://apiok.us/api/b9d1/search";
   if (type === "tg") return "https://t.me";
+  if (type === "gy") return field(body, "gy_url");
+  if (type === "mukaku") return field(body, "mukaku_url");
+  if (type === "re0") return field(body, "re0_url");
+  if (type === "dian") return field(body, "dian_url");
   return field(body, "kiteyuan_url");
 }
 
 function normalizeSourceBase(raw: string, type: HubSourceType): string | null {
   let value = raw.trim();
   if (!value) return null;
-  if (type === "pansou" && !value.includes("://")) value = "https://" + value;
+  if (["pansou", "gy", "mukaku", "re0", "dian"].includes(type) && !value.includes("://")) value = "https://" + value;
   try {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return null;
@@ -503,6 +520,44 @@ function buildSourceCredentials(type: HubSourceType, body: Record<string, unknow
     if (rawProxy && !proxy) return { error: "TG 代理地址无效" };
     return { creds: { channels: channels.join("\n"), ...(proxy ? { proxy } : {}) } };
   }
+  if (type === "gy") {
+    const uIn = field(body, "gy_username") || (typeof existing.username === "string" ? existing.username : "");
+    const pIn = String(body.gy_password || "") || (typeof existing.password === "string" ? existing.password : "");
+    const cIn = String(body.gy_cookie || "").trim() || (typeof existing.gyCookie === "string" ? existing.gyCookie : "");
+    if (!cIn && (!uIn || !pIn)) return { error: "请填写观影账号密码，或粘贴已登录的观影 Cookie" };
+    const proxy = normalizeSourceProxyUrl(String(body.gy_proxy || "")) || "";
+    if (String(body.gy_proxy || "").trim() && !proxy) return { error: "观影代理地址无效" };
+    return { creds: { username: uIn, password: pIn, ...(cIn ? { gyCookie: cIn } : {}), ...(proxy ? { proxy } : {}) } };
+  }
+  if (type === "mukaku") {
+    const token = String(body.mukaku_token || "").trim() || (typeof existing.mukakuToken === "string" ? existing.mukakuToken : "");
+    if (!token) return { error: "请填写不太灵 access_token" };
+    const proxy = normalizeSourceProxyUrl(String(body.mukaku_proxy || "")) || "";
+    if (String(body.mukaku_proxy || "").trim() && !proxy) return { error: "不太灵代理地址无效" };
+    return { creds: { mukakuToken: token, ...(proxy ? { proxy } : {}) } };
+  }
+  if (type === "re0") {
+    const clientId = field(body, "re0_client_id") || (typeof existing.re0ClientId === "string" ? existing.re0ClientId : "");
+    const clientSecret = String(body.re0_client_secret || "") || (typeof existing.re0ClientSecret === "string" ? existing.re0ClientSecret : "");
+    const accessToken = String(body.re0_access_token || "").trim() || (typeof existing.re0AccessToken === "string" ? existing.re0AccessToken : "");
+    const refreshToken = String(body.re0_refresh_token || "").trim() || (typeof existing.re0RefreshToken === "string" ? existing.re0RefreshToken : "");
+    if (!clientId) return { error: "请填写 RE0 client_id" };
+    if (!clientSecret) return { error: "请填写 RE0 应用 Secret" };
+    if (!accessToken) return { error: "请填写 RE0 access_token" };
+    const proxy = normalizeSourceProxyUrl(String(body.re0_proxy || "")) || "";
+    if (String(body.re0_proxy || "").trim() && !proxy) return { error: "RE0 代理地址无效" };
+    return { creds: { re0ClientId: clientId, re0ClientSecret: clientSecret, re0AccessToken: accessToken, re0RefreshToken: refreshToken, re0TokenExp: typeof existing.re0TokenExp === "number" ? existing.re0TokenExp : 0, autoUnlock: boolField(body, "auto_unlock"), ...(proxy ? { proxy } : {}) } };
+  }
+  if (type === "dian") {
+    const email = field(body, "dian_email") || (typeof existing.dianEmail === "string" ? existing.dianEmail : "");
+    const password = String(body.dian_password || "") || (typeof existing.dianPassword === "string" ? existing.dianPassword : "");
+    if (!email) return { error: "请填写癫影邮箱" };
+    if (!password) return { error: "请填写癫影密码" };
+    const proxy = normalizeSourceProxyUrl(String(body.dian_proxy || "")) || "";
+    if (String(body.dian_proxy || "").trim() && !proxy) return { error: "癫影代理地址无效" };
+    const dianCookie = String(body.dian_cookie || "").trim() || (typeof existing.dianCookie === "string" ? existing.dianCookie : "");
+    return { creds: { dianEmail: email, dianPassword: password, ...(dianCookie ? { dianCookie } : {}), autoUnlock: boolField(body, "auto_unlock"), ...(proxy ? { proxy } : {}) } };
+  }
   const parsed = Number(field(body, "max_engines") || existing.maxEngines || 4);
   const maxEngines = Number.isFinite(parsed) ? Math.max(1, Math.min(6, Math.round(parsed))) : 4;
   return { creds: { maxEngines }, enabled: boolField(body, "enabled") };
@@ -526,9 +581,10 @@ fastify.post("/admin/sources", async (request, reply) => {
   const name = HUB_SOURCE_LABELS[type] + " · " + host;
   let slug = makeSourceSlug(type);
   while (await one("SELECT 1 FROM hub_sources WHERE slug = $1", [slug])) slug = makeSourceSlug(type);
+  const sourceTimeoutMs = type === "gy" || type === "mukaku" || type === "re0" || type === "dian" ? 30000 : 20000;
   await query(
-    "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ($1,$2,$3,$4,$5,$6,20000,100,(SELECT COALESCE(max(sort_order), -1) + 1 FROM hub_sources))",
-    [slug, name, type, baseUrl, encryptJson(built.creds), type === "kiteyuan" ? built.enabled === true : true],
+    "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7,100,(SELECT COALESCE(max(sort_order), -1) + 1 FROM hub_sources))",
+    [slug, name, type, baseUrl, encryptJson(built.creds), type === "kiteyuan" ? built.enabled === true : true, sourceTimeoutMs],
   );
   return redirect(reply, "/admin/sources", { msg: "片源已添加" });
 });

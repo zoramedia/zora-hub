@@ -196,17 +196,18 @@ export function groupDetailPage(group: { id: number; slug: string; name: string;
 }
 
 export function sourcesPage(sources: Array<{ id: number; slug: string; name: string; type: string; base_url: string; enabled: boolean; sort_order: number; last_status: string | null; last_error: string | null; last_latency_ms: number | null; max_results: number; credentials_enc?: string | null; last_checked_at: string | null }>, csrf: string, publicBase: string): string {
-  const typeLabel: Record<string, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜" };
+  const typeLabel: Record<string, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
   const rows = sources.map((s) => `<li draggable="true" data-id="${s.id}"><input type="hidden" name="order" value="${s.id}"><span class="drag-handle">⠿</span><div style="flex:1;min-width:0"><strong>${escapeHtml(s.name)}</strong> <span class="pill">${escapeHtml(typeLabel[s.type] || s.type)}</span><div class="meta" style="word-break:break-all">${escapeHtml(s.base_url)}</div><div class="meta">${s.last_error ? escapeHtml(s.last_error) : s.last_checked_at ? "最近检测 " + escapeHtml(new Date(s.last_checked_at).toLocaleString("zh-CN")) : "未检测"}</div></div><span class="pill ${s.last_status === "ok" ? "ok" : s.last_status === "failed" ? "bad" : ""}">${escapeHtml(s.last_status || "未检测")}</span><span class="pill ${s.enabled ? "ok" : "bad"}">${s.enabled ? "启用" : "停用"}</span><div class="actions"><button class="btn sm" type="submit" formaction="/admin/sources/${s.id}/test" formmethod="post">检测</button><a class="btn sm ghost" href="/admin/sources/${s.id}">编辑</a><button class="btn sm danger" type="submit" formaction="/admin/sources/${s.id}/delete" formmethod="post" onclick="return confirm('删除这个片源？')">删除</button></div></li>`).join("");
   return `<div class="card" style="margin-bottom:18px"><div class="split"><div><h2 style="margin:0">片源</h2><p class="note">聚合 PanSou、Prowlarr、纸鸢磁力、海搜与 TG 频道；对外只暴露一个符合 Zora 协议的连接器。</p></div><span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="/admin/sources/guide">片源开发规范</a><a class="btn primary" href="/admin/sources/new">添加片源</a></span></div>${copyRow("连接器地址", `${publicBase}/connector`, "sources-url")}<p class="note">在 Zora「设置 → 片源 → 添加来源 → 连接服务」中填写这个地址，并使用统一访问 Key。</p><p class="note">说明：现有片源类型可能无法覆盖所有来源；可以自行修改代码，按照 Zora 片源开发规范开发自定义的片源类型。</p></div>
   <div class="card"><form method="post" action="/admin/sources/order" data-auto-order>${csrfInput(csrf)}${rows ? `<ul class="sortable" data-sortable>${rows}</ul><button class="btn sm" type="submit" style="margin-top:12px">保存顺序</button>` : '<p class="note">还没有片源。添加 PanSou、Prowlarr 或纸鸢磁力后，Zora 就可以通过 Hub 搜索。</p>'}</form></div>`;
 }
 
-export function sourceFormPage(source: { id?: number; name?: string; type?: string; base_url?: string; enabled?: boolean; pansou_mode?: string; has_pansou_account?: boolean; has_pansou_token?: boolean; has_api_key?: boolean; max_engines?: number; tg_channels?: string; tg_proxy?: string } | null, csrf: string, proxies: Array<{ name: string; url: string }> = []): string {
+export function sourceFormPage(source: { id?: number; name?: string; type?: string; base_url?: string; enabled?: boolean; pansou_mode?: string; has_pansou_account?: boolean; has_pansou_token?: boolean; has_api_key?: boolean; max_engines?: number; tg_channels?: string; tg_proxy?: string; proxy?: string; gy_username?: string; has_gy_password?: boolean; has_gy_cookie?: boolean; has_mukaku_token?: boolean; re0_client_id?: string; has_re0_secret?: boolean; has_re0_access?: boolean; has_re0_refresh?: boolean; auto_unlock?: boolean; dian_email?: string; has_dian_password?: boolean; has_dian_cookie?: boolean } | null, csrf: string, proxies: Array<{ name: string; url: string }> = []): string {
   const isNew = !source?.id;
   const action = isNew ? "/admin/sources" : `/admin/sources/${source!.id}`;
-  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "haisou", "tg"].includes(source.type) ? source.type : "pansou";
+  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "haisou", "tg", "gy", "mukaku", "re0", "dian"].includes(source.type) ? source.type : "pansou";
   const proxyOptions = proxies.map((p) => `<option value="${escapeHtml(p.url)}" ${source?.tg_proxy === p.url ? "selected" : ""}>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</option>`).join("");
+  const directProxyOptions = proxies.map((p) => `<option value="${escapeHtml(p.url)}" ${source?.proxy === p.url ? "selected" : ""}>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</option>`).join("");
   const mode = source?.pansou_mode || "none";
   const style = (value: boolean) => value ? "" : "display:none";
   return `<div class="card" style="max-width:820px"><form method="post" action="${action}">${csrfInput(csrf)}
@@ -216,6 +217,10 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <option value="kiteyuan" ${type === "kiteyuan" ? "selected" : ""}>纸鸢磁力</option>
     <option value="haisou" ${type === "haisou" ? "selected" : ""}>海搜</option>
     <option value="tg" ${type === "tg" ? "selected" : ""}>TG 频道</option>
+    <option value="gy" ${type === "gy" ? "selected" : ""}>观影</option>
+    <option value="mukaku" ${type === "mukaku" ? "selected" : ""}>不太灵</option>
+    <option value="re0" ${type === "re0" ? "selected" : ""}>RE0</option>
+    <option value="dian" ${type === "dian" ? "selected" : ""}>癫影</option>
   </select><p class="note">不同片源类型只显示该服务实际需要的配置，和 Zora 媒体库的设置项保持一致。</p></div>
 
   <fieldset data-source-fields="pansou" style="border:0;padding:0;margin:0;${type === "pansou" ? "" : ";display:none"}">
@@ -257,6 +262,38 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <div class="field"><label>代理</label><select name="tg_proxy">
       <option value="">不使用代理（直连）</option>${proxyOptions}
     </select><p class="note">代理在「设置 → 片源代理」里维护（可配置多个）；这里下拉选择。不选则直连 t.me。国内网络一般需要一个能访问 Telegram 的代理。</p></div>
+  </fieldset>
+  <fieldset data-source-fields="gy" style="border:0;padding:0;margin:0;${type === "gy" ? "" : ";display:none"}">
+    <div class="field"><label>观影站点地址</label><input name="gy_url" value="${type === "gy" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://www.xn--wcv59z.com" inputmode="url"></div>
+    <div class="row"><div class="field"><label>观影账号</label><input name="gy_username" value="${type === "gy" ? escapeHtml(source?.gy_username || "") : ""}" autocomplete="off"></div><div class="field"><label>观影密码</label><input name="gy_password" type="password" placeholder="${source?.has_gy_password ? "已设置（留空保持不变）" : "观影站账号密码"}" autocomplete="new-password"></div></div>
+    <div class="field"><label>观影 Cookie（可选）</label><input name="gy_cookie" type="password" placeholder="${source?.has_gy_cookie ? "已设置（留空保持不变）" : "浏览器登录后的 Cookie；账号密码登录遇验证码时使用"}" autocomplete="off"></div>
+    <div class="field"><label>代理</label><select name="gy_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
+    <p class="note">直连观影站点：按账号密码自动登录并过 PoW；站点要求点选验证码时，请在浏览器登录后把 Cookie 粘贴到这里。需要 mediaContext.tmdbId。</p>
+  </fieldset>
+
+  <fieldset data-source-fields="mukaku" style="border:0;padding:0;margin:0;${type === "mukaku" ? "" : ";display:none"}">
+    <div class="field"><label>不太灵站点地址</label><input name="mukaku_url" value="${type === "mukaku" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://web5.mukaku.com" inputmode="url"></div>
+    <div class="field"><label>access_token（VIP Token）</label><input name="mukaku_token" type="password" placeholder="${source?.has_mukaku_token ? "已设置（留空保持不变）" : "浏览器登录后得到的 access_token"}" autocomplete="off"></div>
+    <div class="field"><label>代理</label><select name="mukaku_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
+    <p class="note">直连不太灵 API（getVideoList / getVideoDetail）；资源仅 VIP 可见，token 从浏览器登录后获取。站点若出现 GoEdge WAF 滑块，需要浏览器通道。</p>
+  </fieldset>
+
+  <fieldset data-source-fields="re0" style="border:0;padding:0;margin:0;${type === "re0" ? "" : ";display:none"}">
+    <div class="field"><label>RE0 站点地址</label><input name="re0_url" value="${type === "re0" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://re0.me" inputmode="url"></div>
+    <div class="row"><div class="field"><label>Client ID</label><input name="re0_client_id" value="${type === "re0" ? escapeHtml(source?.re0_client_id || "") : ""}" autocomplete="off"></div><div class="field"><label>应用 Secret</label><input name="re0_client_secret" type="password" placeholder="${source?.has_re0_secret ? "已设置（留空保持不变）" : "RE0 OpenAPI 应用 Secret"}" autocomplete="new-password"></div></div>
+    <div class="field"><label>Access Token</label><input name="re0_access_token" type="password" placeholder="${source?.has_re0_access ? "已设置（留空保持不变）" : "OAuth 授权得到的 access_token"}" autocomplete="off"></div>
+    <div class="field"><label>Refresh Token</label><input name="re0_refresh_token" type="password" placeholder="${source?.has_re0_refresh ? "已设置（留空保持不变）" : "OAuth 授权得到的 refresh_token"}" autocomplete="off"></div>
+    <div class="field"><label>代理</label><select name="re0_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的 RE0 资源会消耗积分）</label>
+    <p class="note">直连 RE0 OpenAPI：请求带 X-API-Key=应用 Secret 和 Bearer access_token，access_token 过期时用 refresh_token 自动刷新。RE0 需要代理时在「代理」下拉选择（在「设置 → 片源代理」维护多个）。需要 mediaContext.tmdbId。</p>
+  </fieldset>
+  <fieldset data-source-fields="dian" style="border:0;padding:0;margin:0;${type === "dian" ? "" : ";display:none"}">
+    <div class="field"><label>癫影站点地址</label><input name="dian_url" value="${type === "dian" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://m.dian115.com" inputmode="url"></div>
+    <div class="row"><div class="field"><label>癫影邮箱</label><input name="dian_email" value="${type === "dian" ? escapeHtml(source?.dian_email || "") : ""}" autocomplete="off"></div><div class="field"><label>癫影密码</label><input name="dian_password" type="password" placeholder="${source?.has_dian_password ? "已设置（留空保持不变）" : "癫影登录密码"}" autocomplete="new-password"></div></div>
+    <div class="field"><label>癫影 Cookie（可选）</label><input name="dian_cookie" type="password" placeholder="${source?.has_dian_cookie ? "已设置（留空保持不变）" : "浏览器登录后复制 Cookie；站点要求 Turnstile 人机验证时用"}" autocomplete="off"></div>
+    <div class="field"><label>代理</label><select name="dian_proxy"><option value="">不使用代理（直连）</option>${directProxyOptions}</select></div>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="auto_unlock" ${source?.auto_unlock ? "checked" : ""}> 自动解锁（未解锁的癫影资源会消耗积分）</label>
+    <p class="note">直连癫影网页 API：浏览器证明 + ECDSA P-256 请求签名，再调 /resource-detail 和 /unlock。需要 mediaContext.tmdbId。若站点要求 Turnstile 人机验证，自动登录会失败；这时请用浏览器登录后，把 Cookie 粘贴到上面的 Cookie 字段。</p>
   </fieldset>
   <div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">${isNew ? "添加片源" : "保存片源"}</button><a class="btn ghost" href="/admin/sources">取消</a></div>
   <script>

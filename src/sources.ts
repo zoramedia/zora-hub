@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, webcrypto } from "node:crypto";
 import { ProxyAgent } from "undici";
-import { decryptJson } from "./crypto.js";
+import { decryptJson, encryptJson } from "./crypto.js";
 import { query, one } from "./db.js";
 
 export const CHANNELS = ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "haisou" | "tg";
+export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
 export type FaultReason = "upstream" | "timeout" | "rate_limited" | "auth" | "protocol" | "unsupported_context" | "no_source" | "truncated";
 
 export interface SourceRow {
@@ -56,6 +56,17 @@ interface Credentials {
   maxEngines?: number;
   channels?: string;
   proxy?: string;
+  gyCookie?: string;
+  mukakuToken?: string;
+  re0ClientId?: string;
+  re0ClientSecret?: string;
+  re0AccessToken?: string;
+  re0RefreshToken?: string;
+  re0TokenExp?: number;
+  dianEmail?: string;
+  dianPassword?: string;
+  dianCookie?: string;
+  autoUnlock?: boolean;
 }
 
 const PANSOU_HOST_BRANDS: Array<[RegExp, Exclude<Channel, "magnet">]> = [
@@ -715,6 +726,724 @@ async function tgSearch(row: SourceRow, creds: Credentials, req: MediaRequest): 
 }
 
 
+
+// ==================== 观影（直接对接，参考 115-Station guanying.go） ====================
+const GY_DEFAULT_BASE = "https://www.xn--wcv59z.com";
+const GY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const gySessions = new Map<number, Record<string, string>>();
+
+function gyCookieHeader(jar: Record<string, string>): string {
+  return Object.entries(jar).map(([k, v]) => k + "=" + v).join("; ");
+}
+function gyAbsorbCookies(jar: Record<string, string>, headers: Headers): void {
+  const h = headers as Headers & { getSetCookie?: () => string[] };
+  const list = typeof h.getSetCookie === "function" ? h.getSetCookie() : [];
+  for (const line of list) {
+    const first = line.split(";", 1)[0] ?? "";
+    const i = first.indexOf("=");
+    if (i > 0) jar[first.slice(0, i).trim()] = first.slice(i + 1).trim();
+  }
+}
+function gyIsPow(body: string): boolean { return body.includes("powSolve") || body.includes("pow.core"); }
+function gyIsNoLogin(body: string): boolean {
+  return body.includes("nologin-e02c") || body.includes("请登录后继续") || body.includes("未登录，访问受限");
+}
+function gyCode403(body: string): boolean {
+  const s = body.trim();
+  if (!s.startsWith("{")) return false;
+  try { return (JSON.parse(s) as Record<string, unknown>).code === 403; } catch { return false; }
+}
+
+interface GyFetchOpts { method?: string; form?: Record<string, string>; headers?: Record<string, string>; }
+
+async function gyFetchText(row: SourceRow, jar: Record<string, string>, path: string, proxy: string | undefined, opts: GyFetchOpts = {}): Promise<string> {
+  let url = normalizeBase(row.base_url || GY_DEFAULT_BASE) + path;
+  for (let hop = 0; hop < 6; hop++) {
+    const formBody = opts.form ? new URLSearchParams(opts.form).toString() : undefined;
+    const response = await fetchWithTimeout(url, {
+      method: opts.method ?? "GET",
+      headers: {
+        "user-agent": GY_UA,
+        ...(formBody !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+        ...(Object.keys(jar).length ? { cookie: gyCookieHeader(jar) } : {}),
+        ...(opts.headers ?? {}),
+      },
+      ...(formBody !== undefined ? { body: formBody } : {}),
+    }, row.timeout_ms, proxy);
+    gyAbsorbCookies(jar, response.headers);
+    const location = response.headers.get("location");
+    if ([301, 302, 303, 307, 308].includes(response.status) && location) {
+      url = new URL(location, url).toString();
+      continue;
+    }
+    const text = await response.text();
+    if (!response.ok && response.status !== 403) throw new Error("观影 HTTP " + response.status);
+    return text;
+  }
+  throw new Error("观影重定向过多");
+}
+
+async function gyPow(row: SourceRow, jar: Record<string, string>, proxy: string | undefined): Promise<void> {
+  const raw = await gyFetchText(row, jar, "/res/pow", proxy);
+  let ch: Record<string, unknown>;
+  try { ch = JSON.parse(raw) as Record<string, unknown>; } catch { throw new Error("观影 PoW 挑战解析失败"); }
+  if (typeof ch.N !== "string" || typeof ch.x !== "string" || typeof ch.t !== "number" || ch.t <= 0) throw new Error("观影 PoW 挑战解析失败");
+  let n: bigint, y: bigint;
+  try {
+    n = BigInt(ch.N.startsWith("0x") || ch.N.startsWith("0X") ? ch.N : "0x" + ch.N);
+    y = BigInt(ch.x.startsWith("0x") || ch.x.startsWith("0X") ? ch.x : "0x" + ch.x);
+  } catch { throw new Error("观影 PoW 挑战数值非法"); }
+  const powStarted = Date.now();
+  for (let i = 0; i < ch.t; i++) y = (y * y) % n;
+  const powElapsed = Date.now() - powStarted;
+  if (powElapsed < 1000) await new Promise((resolve) => setTimeout(resolve, 1000 - powElapsed + 50));
+  const result = await gyFetchText(row, jar, "/res/pow", proxy, { method: "POST", form: { y: y.toString(16), ...(typeof ch.challenge_id === "string" && ch.challenge_id ? { id: ch.challenge_id } : {}) } });
+  let vr: Record<string, unknown>;
+  try { vr = JSON.parse(result) as Record<string, unknown>; } catch { throw new Error("观影 PoW 验证响应异常"); }
+  if (vr.success !== true) throw new Error("观影 PoW 验证被拒");
+}
+
+async function gyRequest(row: SourceRow, jar: Record<string, string>, path: string, proxy: string | undefined, opts: GyFetchOpts = {}): Promise<string> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const text = await gyFetchText(row, jar, path, proxy, opts);
+    if (gyIsPow(text) && attempt < 2) { await gyPow(row, jar, proxy); continue; }
+    return text;
+  }
+  throw new Error("观影 PoW 验证后请求仍未通过");
+}
+
+function gyEnsureJar(row: SourceRow, creds: Credentials): Record<string, string> {
+  let jar = gySessions.get(row.id);
+  if (jar) return jar;
+  jar = {};
+  if (creds.gyCookie) {
+    for (const piece of creds.gyCookie.split(";")) {
+      const i = piece.indexOf("=");
+      if (i > 0) jar[piece.slice(0, i).trim()] = piece.slice(i + 1).trim();
+    }
+  }
+  gySessions.set(row.id, jar);
+  return jar;
+}
+
+async function gyLogin(row: SourceRow, creds: Credentials, jar: Record<string, string>, proxy: string | undefined): Promise<void> {
+  if (!creds.username || !creds.password) throw new Error("观影需要登录：未填写账号密码，可填写观影 Cookie 代替");
+  const body = await gyRequest(row, jar, "/user/login", proxy, {
+    method: "POST",
+    form: { code: "", siteid: "1", dosubmit: "1", username: creds.username, password: creds.password, cookietime: "10506240" },
+    headers: { "x-requested-with": "XMLHttpRequest" },
+  });
+  let jr: Record<string, unknown> | null = null;
+  try { jr = JSON.parse(body) as Record<string, unknown>; } catch { jr = null; }
+  if (!jr) throw new Error("观影登录响应异常");
+  const code = Number(jr.code);
+  if (code === 200 || code === 0) return;
+  const captcha = typeof jr.captcha === "string" ? jr.captcha : jr.captcha ? String(jr.captcha) : "";
+  if (captcha && !["0", "false", "null"].includes(captcha.trim())) {
+    throw new Error("观影登录要求点选验证码：请先用浏览器登录站点，把 Cookie 复制到「观影 Cookie」字段后重试");
+  }
+  throw new Error("观影登录失败：" + (typeof jr.msg === "string" && jr.msg ? jr.msg : "code " + String(jr.code)));
+}
+
+async function gyGet(row: SourceRow, creds: Credentials, jar: Record<string, string>, path: string, proxy: string | undefined): Promise<string> {
+  let body = await gyRequest(row, jar, path, proxy);
+  if (gyIsNoLogin(body) || gyCode403(body)) {
+    await gyLogin(row, creds, jar, proxy);
+    body = await gyRequest(row, jar, path, proxy);
+    if (gyIsNoLogin(body) || gyCode403(body)) throw new Error("观影重新登录后仍未通过");
+  }
+  return body;
+}
+
+function gyObjJSON(body: string, key: string): string | null {
+  const i = body.indexOf("_obj." + key + "=");
+  if (i < 0) return null;
+  const start = body.indexOf("{", i);
+  if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let j = start; j < body.length; j++) {
+    const c = body[j]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}") { depth--; if (depth === 0) return body.slice(start, j + 1); }
+  }
+  return null;
+}
+function gyStr(v: unknown): string { return typeof v === "string" ? v : typeof v === "number" ? String(v) : ""; }
+
+interface GyTitle { d: string; id: string; title: string; year: string; }
+function gyParseTitles(body: string): GyTitle[] {
+  const objStr = gyObjJSON(body, "search");
+  if (!objStr) return [];
+  let l: Record<string, unknown>;
+  try { l = ((JSON.parse(objStr) as Record<string, unknown>).l ?? {}) as Record<string, unknown>; } catch { return []; }
+  const arr = (k: string): unknown[] => Array.isArray(l[k]) ? l[k] as unknown[] : [];
+  const D = arr("d"), I = arr("i"), T = arr("title"), Y = arr("year");
+  const out: GyTitle[] = [];
+  for (let i = 0; i < I.length; i++) {
+    const t: GyTitle = { id: gyStr(I[i]), d: gyStr(D[i]), title: gyStr(T[i]).trim(), year: gyStr(Y[i]) };
+    if (t.year === "0") t.year = "";
+    if (t.id && t.title && t.d) out.push(t);
+  }
+  return out;
+}
+
+function gyTitleKey(s: string): string {
+  let out = "";
+  for (const r of s.normalize("NFKC").toLowerCase()) if (/[\p{L}\p{N}]/u.test(r)) out += r;
+  return out;
+}
+function gyLooseMatch(a: string, b: string): boolean {
+  let short = a, long = b;
+  if ([...short].length > [...long].length) { short = b; long = a; }
+  let minLen = 4;
+  for (const r of short) if (r.codePointAt(0)! > 127) { minLen = 2; break; }
+  return [...short].length >= minLen && long.includes(short);
+}
+function gyPickTitle(list: GyTitle[], mediaType: string, keyword: string, year: number): GyTitle | null {
+  const qk = gyTitleKey(keyword);
+  let best: GyTitle | null = null, bestScore = 0;
+  for (const t of list) {
+    if (mediaType === "movie" && t.d !== "mv") continue;
+    if (mediaType === "tv" && t.d !== "tv" && t.d !== "ac") continue;
+    let lvl = 0;
+    for (const n of [t.title, ...t.title.split(/\s+/)]) {
+      const k = gyTitleKey(n);
+      if (!k || !qk) continue;
+      if (k === qk) { lvl = 2; break; }
+      if (lvl < 1 && gyLooseMatch(qk, k)) lvl = 1;
+    }
+    if (!lvl) continue;
+    let score = lvl * 10;
+    const ty = Number(t.year) || 0;
+    if (year > 0 && ty > 0) {
+      const diff = ty - year;
+      if (diff === 0) score += 5;
+      else if (diff === 1 || diff === -1) score += 2;
+      else continue;
+    }
+    if (score > bestScore) { best = t; bestScore = score; }
+  }
+  return best;
+}
+
+async function gySearch(row: SourceRow, creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  const ctx = req.mediaContext ?? {};
+  const tmdbId = typeof ctx.tmdbId === "number" && Number.isSafeInteger(ctx.tmdbId) && ctx.tmdbId > 0 ? ctx.tmdbId : 0;
+  if (!tmdbId) return replyFault("unsupported_context");
+  const mediaType = ctx.mediaType === "movie" ? "movie" : typeof ctx.mediaType === "string" ? "tv" : "";
+  if (!mediaType) return replyFault("unsupported_context");
+  if (req.channels?.length && !req.channels.includes("115") && !req.channels.includes("magnet")) return { status: "ok", results: [] };
+  const proxy = creds.proxy?.trim() || undefined;
+  const jar = gyEnsureJar(row, creds);
+  const keyword = req.keyword.trim();
+  if (!keyword) return replyFault("protocol");
+  const searchBody = await gyGet(row, creds, jar, "/search?q=" + encodeURIComponent(keyword) + "&type=0&mode=2", proxy);
+  const titles = gyParseTitles(searchBody);
+  const year = typeof ctx.year === "number" ? ctx.year : 0;
+  const picked = gyPickTitle(titles, mediaType, keyword, year);
+  if (!picked) return { status: "ok", results: [] };
+  const detailBody = await gyGet(row, creds, jar, "/res/downurl/" + encodeURIComponent(picked.d) + "/" + encodeURIComponent(picked.id), proxy);
+  let d: Record<string, unknown>;
+  try { d = JSON.parse(detailBody) as Record<string, unknown>; } catch { throw new Error("观影资源清单不是 JSON"); }
+  const dn = (d.downlist ?? {}) as Record<string, unknown>;
+  const dl = (dn.list ?? {}) as Record<string, unknown>;
+  const pan = (d.panlist ?? {}) as Record<string, unknown>;
+  const arr = (o: Record<string, unknown>, k: string): unknown[] => Array.isArray(o[k]) ? o[k] as unknown[] : [];
+  const hits: MediaHit[] = [];
+  const M = arr(dl, "m"), T = arr(dl, "t"), S = arr(dl, "s"), N = arr(dl, "n");
+  for (let i = 0; i < M.length; i++) {
+    const hash = gyStr(M[i]).trim();
+    if (!/^[0-9a-fA-F]{40}$|^[A-Za-z2-7]{32}$/.test(hash)) continue;
+    const title = gyStr(T[i]).trim() || hash;
+    const size = parseSize(gyStr(S[i]));
+    const t = gyStr(N[i]).trim();
+    hits.push({ kind: "magnet", title, infoHash: hash.toLowerCase(), ...(size !== undefined ? { sizeBytes: size } : {}), ...(/^\d{4}-\d{2}-\d{2}/.test(t) ? { postedAt: t } : {}), upstream: "gy.magnet" });
+  }
+  const PU = arr(pan, "url"), PN = arr(pan, "name"), PP = arr(pan, "p"), PT = arr(pan, "time");
+  for (let i = 0; i < PU.length; i++) {
+    const url = gyStr(PU[i]).trim();
+    if (!url) continue;
+    const brand = brandOfUrl(url);
+    if (brand !== "115") continue;
+    const code = gyStr(PP[i]).trim();
+    const title = gyStr(PN[i]).trim() || url;
+    const t = gyStr(PT[i]).trim();
+    hits.push({ kind: "share", brand, title, url, ...(code ? { password: code } : {}), ...(/^\d{4}-\d{2}-\d{2}/.test(t) ? { postedAt: t } : {}), upstream: "gy.pan" });
+  }
+  return { status: "ok", results: hits };
+}
+
+
+// ==================== 不太灵 / 木咖（直接对接，参考 115-Station mukaku.go） ====================
+const MUKAKU_DEFAULT_BASE = "https://web5.mukaku.com";
+const MUKAKU_APP_ID = "83768d9ad4";
+const MUKAKU_IDENTITY = "23734adac0301bccdcb107c4aa21f96c";
+const MUKAKU_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+interface MukakuVideo { id: number; title: string; otitle: string; years: string; }
+
+function mukakuEnvelope(text: string, status: number): unknown {
+  if (status !== 200) throw new Error("不太灵 HTTP " + status);
+  let env: Record<string, unknown>;
+  try { env = JSON.parse(text) as Record<string, unknown>; } catch { throw new Error("不太灵响应解析失败"); }
+  if (Number(env.code) !== 200 || env.success !== true) throw new Error(String(env.message || "不太灵请求失败"));
+  return env.data;
+}
+
+async function mukakuApi(row: SourceRow, creds: Credentials, method: string, path: string, query: Record<string, string> = {}): Promise<unknown> {
+  const base = normalizeBase(row.base_url || MUKAKU_DEFAULT_BASE);
+  const params = new URLSearchParams({ ...query, app_id: MUKAKU_APP_ID, identity: MUKAKU_IDENTITY });
+  const response = await fetchWithTimeout(base + "/prod/api/v1/" + path + "?" + params.toString(), {
+    method,
+    headers: {
+      "user-agent": MUKAKU_UA,
+      "Accept": "application/json;charset=UTF-8",
+      ...(creds.mukakuToken ? { authorization: "Bearer " + creds.mukakuToken } : {}),
+    },
+  }, row.timeout_ms, creds.proxy?.trim() || undefined);
+  const text = await response.text();
+  if (text.includes("GOEDGE_WAF_CAPTCHA_ID") || text.includes("<title>Verify Yourself</title>")) {
+    throw new Error("不太灵触发人机验证（GoEdge WAF 滑块），需要浏览器通道");
+  }
+  return mukakuEnvelope(text, response.status);
+}
+
+function mukakuStr(v: unknown): string { return typeof v === "string" ? v : ""; }
+
+async function mukakuSearchVideos(row: SourceRow, creds: Credentials, keyword: string): Promise<MukakuVideo[]> {
+  const data = await mukakuApi(row, creds, "GET", "getVideoList", { sb: keyword, page: "1", limit: "20" });
+  const root = record(data);
+  const raw = root && Array.isArray(root.data) ? root.data : [];
+  const out: MukakuVideo[] = [];
+  for (const item of raw) {
+    const v = record(item);
+    if (!v) continue;
+    const id = typeof v.id === "number" ? v.id : Number(v.id);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    out.push({ id, title: mukakuStr(v.title), otitle: mukakuStr(v.otitle), years: mukakuStr(v.years) });
+  }
+  return out;
+}
+
+function mukakuPickVideo(list: MukakuVideo[], keyword: string, year: number): MukakuVideo | null {
+  if (!list.length) return null;
+  if (!keyword) return list[0] ?? null;
+  const qk = gyTitleKey(keyword);
+  let best: MukakuVideo | null = null, bestScore = 0;
+  for (const v of list) {
+    let lvl = 0;
+    for (const n of [v.title, v.otitle]) {
+      const k = gyTitleKey(n);
+      if (!k || !qk) continue;
+      if (k === qk) lvl = 2;
+      else if (lvl < 1 && gyLooseMatch(qk, k)) lvl = 1;
+    }
+    if (!lvl) continue;
+    let score = lvl * 10;
+    if (year > 0 && v.years.startsWith(String(year))) score += 5;
+    if (score > bestScore) { best = v; bestScore = score; }
+  }
+  return best;
+}
+
+function mukakuScanResources(data: unknown): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > 20) return;
+    if (Array.isArray(node)) { for (const child of node) walk(child, depth + 1); return; }
+    const rec = record(node);
+    if (!rec) return;
+    const link = typeof rec.link === "string" ? rec.link : "";
+    if (link && !seen.has(link)) { seen.add(link); out.push(rec); }
+    for (const child of Object.values(rec)) walk(child, depth + 1);
+  };
+  walk(data, 0);
+  return out;
+}
+
+async function mukakuSearch(row: SourceRow, creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  if (!creds.mukakuToken) return replyFault("auth");
+  if (req.channels?.length && !req.channels.includes("115") && !req.channels.includes("magnet")) return { status: "ok", results: [] };
+  const keyword = req.keyword.trim();
+  if (!keyword) return replyFault("protocol");
+  const videos = await mukakuSearchVideos(row, creds, keyword);
+  const ctx = req.mediaContext ?? {};
+  const year = typeof ctx.year === "number" ? ctx.year : 0;
+  const picked = mukakuPickVideo(videos, keyword, year);
+  if (!picked) return { status: "ok", results: [] };
+  const detail = await mukakuApi(row, creds, "GET", "getVideoDetail", { id: String(picked.id) });
+  const raw = mukakuScanResources(detail);
+  const hits: MediaHit[] = [];
+  for (const r of raw) {
+    const link = mukakuStr(r.link).trim();
+    if (!link) continue;
+    const name = mukakuStr(r.seed_name).trim() || link;
+    let code = mukakuStr(r.code).trim();
+    if (code === "null") code = "";
+    if (/^magnet:/i.test(link)) {
+      const infoHash = infoHashOf(link);
+      if (infoHash) hits.push({ kind: "magnet", title: name, infoHash, upstream: "mukaku" });
+      continue;
+    }
+    const brand = brandOfUrl(link);
+    if (brand && brand !== "magnet") {
+      hits.push({ kind: "share", brand, title: name, url: link, ...(code ? { password: code } : {}), upstream: "mukaku" });
+    }
+  }
+  return { status: "ok", results: hits };
+}
+
+
+// ==================== RE0（直接对接，参考 115-Station re0.go 的 OpenAPI 流程） ====================
+const RE0_DEFAULT_BASE = "https://re0.me";
+
+function re0Base(row: SourceRow): string { return normalizeBase(row.base_url || RE0_DEFAULT_BASE); }
+
+async function re0PersistCreds(row: SourceRow, creds: Credentials): Promise<void> {
+  await query("UPDATE hub_sources SET credentials_enc = $2, updated_at = now() WHERE id = $1", [row.id, encryptJson(creds)]);
+}
+
+async function re0RefreshTokens(row: SourceRow, creds: Credentials): Promise<boolean> {
+  if (!creds.re0RefreshToken) return false;
+  const response = await fetchWithTimeout(re0Base(row) + "/api/public/openapi/oauth/refresh", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": creds.re0ClientSecret ?? "" },
+    body: JSON.stringify({ refresh_token: creds.re0RefreshToken }),
+  }, row.timeout_ms, creds.proxy?.trim() || undefined);
+  let out: Record<string, unknown>;
+  try { out = JSON.parse(await response.text()) as Record<string, unknown>; } catch { return false; }
+  const data = record(out.data);
+  if (out.success !== true || !data || typeof data.access_token !== "string" || !data.access_token) return false;
+  creds.re0AccessToken = data.access_token;
+  if (typeof data.refresh_token === "string" && data.refresh_token) creds.re0RefreshToken = data.refresh_token;
+  if (typeof data.expires_in === "number") creds.re0TokenExp = Math.floor(Date.now() / 1000) + data.expires_in;
+  await re0PersistCreds(row, creds);
+  return true;
+}
+
+async function re0Call(row: SourceRow, creds: Credentials, method: string, path: string, body?: unknown): Promise<unknown> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!creds.re0AccessToken) throw new Error("RE0 尚未授权（缺少 access_token）");
+    const response = await fetchWithTimeout(re0Base(row) + path, {
+      method,
+      headers: {
+        accept: "application/json",
+        "x-api-key": creds.re0ClientSecret ?? "",
+        authorization: "Bearer " + creds.re0AccessToken,
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }, row.timeout_ms, creds.proxy?.trim() || undefined);
+    const text = await response.text();
+    let env: Record<string, unknown>;
+    try { env = JSON.parse(text) as Record<string, unknown>; } catch { throw new Error("RE0 响应异常（HTTP " + response.status + "）"); }
+    if (env.success === true) return env.data;
+    const code = typeof env.code === "string" ? env.code : "";
+    if (code === "OPENAPI_REFRESH_REQUIRED" && attempt === 0 && creds.re0RefreshToken) {
+      if (await re0RefreshTokens(row, creds)) continue;
+    }
+    if (response.status === 429) throw new Error("RE0 HTTP 429 rate limited");
+    const msg = (typeof env.message === "string" && env.message) || (typeof env.description === "string" && env.description) || code || "RE0 请求失败";
+    throw new Error("RE0 请求失败：" + msg);
+  }
+  throw new Error("RE0 请求未通过");
+}
+
+function re0Arr(v: unknown): string[] { return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; }
+
+async function re0Search(row: SourceRow, creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  const ctx = req.mediaContext ?? {};
+  const tmdbId = typeof ctx.tmdbId === "number" && Number.isSafeInteger(ctx.tmdbId) && ctx.tmdbId > 0 ? ctx.tmdbId : 0;
+  if (!tmdbId) return replyFault("unsupported_context");
+  const mediaType = ctx.mediaType === "movie" ? "movie" : typeof ctx.mediaType === "string" ? "tv" : "";
+  if (!mediaType) return replyFault("unsupported_context");
+  if (req.channels?.length && !req.channels.includes("115") && !req.channels.includes("magnet")) return { status: "ok", results: [] };
+  if (!creds.re0AccessToken) return replyFault("auth");
+
+  const listRaw = await re0Call(row, creds, "GET", "/api/open/resources/" + mediaType + "/" + tmdbId);
+  const list = Array.isArray(listRaw) ? listRaw : [];
+  const hits: MediaHit[] = [];
+  let unlockFailed = false;
+  for (const entry of list) {
+    const r = record(entry);
+    if (!r) continue;
+    const slug = typeof r.slug === "string" ? r.slug : "";
+    if (!slug) continue;
+    const parts = [typeof r.title === "string" ? r.title : "", ...re0Arr(r.video_resolution), ...re0Arr(r.source)].filter(Boolean);
+    const title = parts.join(" ").trim() || slug;
+    const sizeText = typeof r.share_size === "string" ? r.share_size : "";
+    const sizeBytes = parseSize(sizeText);
+    const points = typeof r.unlock_points === "number" ? r.unlock_points : undefined;
+    const owned = r.is_unlocked === true;
+    if (!(owned || points === 0 || creds.autoUnlock === true)) continue;
+    try {
+      const data = record(await re0Call(row, creds, "POST", "/api/open/resources/unlock", { slug }));
+      if (!data) { unlockFailed = true; continue; }
+      const rawLinks = typeof data.full_url === "string" && data.full_url ? data.full_url : (typeof data.url === "string" ? data.url : "");
+      const links = rawLinks.includes("ed2k://") ? [] : rawLinks.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      const code = typeof data.access_code === "string" ? data.access_code.trim() : "";
+      if (!links.length) { unlockFailed = true; continue; }
+      for (const link of links) {
+        if (/^magnet:/i.test(link)) {
+          const infoHash = infoHashOf(link);
+          if (infoHash) hits.push({ kind: "magnet", title, infoHash, ...(sizeBytes !== undefined ? { sizeBytes } : {}), upstream: "re0" });
+        } else {
+          const brand = brandOfUrl(link);
+          if (brand && brand !== "magnet") hits.push({ kind: "share", brand, title, url: link, ...(code ? { password: code } : {}), ...(sizeBytes !== undefined ? { sizeBytes } : {}), upstream: "re0" });
+        }
+      }
+    } catch { unlockFailed = true; }
+  }
+  if (unlockFailed) {
+    if (hits.length) return { status: "degraded", reason: "upstream", results: hits };
+    return replyFault("upstream");
+  }
+  return { status: "ok", results: hits };
+}
+
+
+// ==================== 癫影（直接对接，参考 115-Station dian.go/dianweb.go） ====================
+const DIAN_DEFAULT_BASE = "https://m.dian115.com";
+const DIAN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const dianSessions = new Map<number, {
+  key: unknown; proof: string | null; proofExp: number; sessExp: number; skew: number; jar: Record<string, string>;
+}>();
+
+class DianApiError extends Error {
+  code: string; status: number;
+  constructor(status: number, code: string, message: string) { super(message || code || ("HTTP " + status)); this.code = code; this.status = status; }
+}
+
+function dianB64u(buf: Uint8Array): string {
+  return Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function dianAbsorb(jar: Record<string, string>, headers: Headers): void {
+  const h = headers as Headers & { getSetCookie?: () => string[] };
+  for (const line of (typeof h.getSetCookie === "function" ? h.getSetCookie() : [])) {
+    const first = line.split(";", 1)[0] ?? "";
+    const i = first.indexOf("=");
+    if (i > 0) jar[first.slice(0, i).trim()] = first.slice(i + 1).trim();
+  }
+}
+function dianCookie(jar: Record<string, string>): string {
+  return Object.entries(jar).filter(([, v]) => v !== "").map(([k, v]) => k + "=" + v).join("; ");
+}
+function dianBase(row: SourceRow): string { return normalizeBase(row.base_url || DIAN_DEFAULT_BASE); }
+function dianHeaders(base: string, jar: Record<string, string>): Record<string, string> {
+  const origin = new URL(base).origin;
+  return {
+    "user-agent": DIAN_UA, "accept": "application/json, text/plain, */*",
+    "accept-language": "zh-CN,zh;q=0.9,en;q=0.8", "x-requested-with": "XMLHttpRequest",
+    "referer": origin + "/", "origin": origin,
+    "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty",
+    ...(Object.keys(jar).length ? { cookie: dianCookie(jar) } : {}),
+  };
+}
+
+function dianSeedCookies(s: { jar: Record<string, string> }, raw?: string): void {
+  if (!raw || Object.keys(s.jar).length) return;
+  for (const piece of raw.split(";")) {
+    const i = piece.indexOf("=");
+    if (i > 0) s.jar[piece.slice(0, i).trim()] = piece.slice(i + 1).trim();
+  }
+}
+
+async function dianBootstrap(row: SourceRow, creds: Credentials, s: { key: unknown; proof: string | null; proofExp: number; sessExp: number; skew: number; jar: Record<string, string> }): Promise<void> {
+  const base = dianBase(row);
+  const proxy = creds.proxy?.trim() || undefined;
+  const chRes = await fetchWithTimeout(base + "/api/portal/auth/browser-challenge", { headers: dianHeaders(base, s.jar) }, row.timeout_ms, proxy);
+  dianAbsorb(s.jar, chRes.headers);
+  if (!chRes.ok) throw new Error("癫影 browser-challenge HTTP " + chRes.status);
+  let ch: Record<string, unknown>;
+  try { ch = JSON.parse(await chRes.text()) as Record<string, unknown>; } catch { throw new Error("癫影 browser-challenge 响应异常"); }
+  if (ch.enabled === false) { s.proof = null; s.proofExp = 0; }
+  else {
+    if (typeof ch.proof !== "string" || !ch.proof) throw new Error("癫影没有返回 browser proof");
+    s.proof = ch.proof;
+    const ttl = typeof ch.ttl === "number" ? ch.ttl : 600;
+    s.proofExp = Date.now() + Math.max(60, ttl) * 1000;
+  }
+  const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pub = await webcrypto.subtle.exportKey("jwk", (pair as CryptoKeyPair).publicKey) as Record<string, unknown>;
+  const sessionRes = await fetchWithTimeout(base + "/api/portal/auth/browser-session", {
+    method: "POST",
+    headers: { ...dianHeaders(base, s.jar), "content-type": "application/json", ...(s.proof ? { "x-portal-browser-proof": s.proof } : {}) },
+    body: JSON.stringify({ public_jwk: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y } }),
+  }, row.timeout_ms, proxy);
+  dianAbsorb(s.jar, sessionRes.headers);
+  if (!sessionRes.ok) throw new Error("癫影 browser-session HTTP " + sessionRes.status);
+  let sj: Record<string, unknown> = {};
+  try { sj = JSON.parse(await sessionRes.text()) as Record<string, unknown>; } catch { throw new Error("癫影 browser-session 响应异常"); }
+  s.skew = Number(sj.server_time_ms || 0) - Date.now() || 0;
+  s.sessExp = Date.now() + Math.max(60, Number(sj.ttl || 1800)) * 1000;
+  s.key = (pair as CryptoKeyPair).privateKey;
+}
+
+async function dianSignedFetch(row: SourceRow, creds: Credentials, s: { key: unknown; proof: string | null; proofExp: number; sessExp: number; skew: number; jar: Record<string, string> }, method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
+  const base = dianBase(row);
+  const proxy = creds.proxy?.trim() || undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!s.key || Date.now() >= s.sessExp || (s.proof && Date.now() >= s.proofExp)) await dianBootstrap(row, creds, s);
+    const pathname = new URL("/api/portal" + path, "https://x").pathname;
+    const ts = String(Math.round(Date.now() + s.skew));
+    const nonce = dianB64u(randomBytes(24));
+    const msg = "portal-browser-request/v1\n" + method.toUpperCase() + "\n" + pathname + "\n" + ts + "\n" + nonce;
+    const sig = await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, s.key as CryptoKey, new TextEncoder().encode(msg));
+    const response = await fetchWithTimeout(base + "/api/portal" + path, {
+      method,
+      headers: {
+        ...dianHeaders(base, s.jar),
+        ...(s.proof ? { "x-portal-browser-proof": s.proof } : {}),
+        "x-portal-browser-ts": ts, "x-portal-browser-nonce": nonce, "x-portal-browser-sig": dianB64u(new Uint8Array(sig)),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }, row.timeout_ms, proxy);
+    dianAbsorb(s.jar, response.headers);
+    const text = await response.text();
+    if (response.status === 403 && /browser_proof|browser request signature|signature invalid/i.test(text)) {
+      s.key = null; s.sessExp = 0; s.proof = null; s.proofExp = 0;
+      continue;
+    }
+    return { status: response.status, text };
+  }
+  throw new Error("癫影 browser proof 验证失败");
+}
+
+async function dianApi(row: SourceRow, creds: Credentials, s: { key: unknown; proof: string | null; proofExp: number; sessExp: number; skew: number; jar: Record<string, string> }, method: string, path: string, body?: unknown): Promise<Record<string, unknown>> {
+  const { status, text } = await dianSignedFetch(row, creds, s, method, path, body);
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(text) as Record<string, unknown>; } catch { throw new Error("癫影返回非 JSON（HTTP " + status + "）"); }
+  const code = typeof j.code === "string" ? j.code : "";
+  if (status < 200 || status >= 300 || (code && code !== "ok")) throw new DianApiError(status, code, typeof j.msg === "string" ? j.msg : String(j.msg ?? code ?? ""));
+  return j;
+}
+
+function dianSession(row: SourceRow) {
+  let s = dianSessions.get(row.id);
+  if (!s) { s = { key: null, proof: null, proofExp: 0, sessExp: 0, skew: 0, jar: {} }; dianSessions.set(row.id, s); }
+  return s;
+}
+
+async function dianEnsureLogin(row: SourceRow, creds: Credentials, s: ReturnType<typeof dianSession>): Promise<void> {
+  try { await dianApi(row, creds, s, "GET", "/me"); return; }
+  catch (e) {
+    if (!(e instanceof DianApiError)) throw e;
+    const need = e.status === 401 || ["no_token", "invalid_token", "token_revoked", "unauthorized"].includes(e.code);
+    if (!need) throw e;
+  }
+  if (!creds.dianEmail || !creds.dianPassword) throw new Error("癫影需要登录：请填写癫影邮箱和密码");
+  try {
+    const policy = await dianApi(row, creds, s, "GET", "/auth/policy");
+    if (policy.turnstile_enabled === true) throw new Error("癫影登录现在要求人机验证（Turnstile），无法自动登录");
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("人机验证")) throw e;
+  }
+  try { await dianApi(row, creds, s, "POST", "/auth/login", { email: creds.dianEmail, password: creds.dianPassword }); }
+  catch (e) { if (e instanceof DianApiError && e.code === "email_not_verified") throw new Error("癫影登录失败：邮箱还没验证"); throw e; }
+  await dianApi(row, creds, s, "GET", "/me");
+}
+
+function dianResourceKey(mediaType: string, tmdbId: number): string {
+  const bytes = Buffer.from("1|tmdb|" + mediaType + "|" + tmdbId + "|0", "utf8");
+  const mask = [55, 161, 92, 233];
+  for (let i = 0; i < bytes.length; i++) bytes[i]! ^= mask[i % 4]!;
+  return dianB64u(bytes);
+}
+
+function dianTitle(share: Record<string, unknown>): string {
+  for (const k of ["title_override", "offline_title", "file_name", "resource_title"]) {
+    if (typeof share[k] === "string" && (share[k] as string).trim()) return (share[k] as string).trim();
+  }
+  return "癫影资源";
+}
+
+function dianLinksFromShare(share: Record<string, unknown>): { links: string[]; code: string } {
+  const links: string[] = [];
+  const raw = (v: unknown): string => typeof v === "string" ? v.trim() : "";
+  const URL115 = raw(share.url_115);
+  const shareCode = raw(share.share_code);
+  const receive = raw(share.receive_code);
+  if (URL115) links.push(URL115);
+  else if (shareCode) {
+    if (/^https?:\/\//i.test(shareCode)) links.push(shareCode);
+    else links.push("https://115cdn.com/s/" + shareCode + (receive ? "?password=" + receive : ""));
+  } else {
+    const u = raw(share.url);
+    if (u) links.push(u);
+    if (Array.isArray(share.urls)) for (const x of share.urls) if (typeof x === "string" && x.trim()) links.push(x.trim());
+  }
+  return { links, code: receive || raw(share.code) };
+}
+
+function dianHitsFromLinks(title: string, links: string[], code: string, share: Record<string, unknown>): MediaHit[] {
+  const out: MediaHit[] = [];
+  const size = typeof share.total_size_bytes === "number" && share.total_size_bytes > 0 ? share.total_size_bytes : undefined;
+  for (const link of links) {
+    if (/^magnet:/i.test(link)) {
+      const infoHash = infoHashOf(link); if (infoHash) out.push({ kind: "magnet", title, infoHash, ...(size !== undefined ? { sizeBytes: size } : {}), upstream: "dian" });
+    } else {
+      const brand = brandOfUrl(link);
+      if (brand === "115") out.push({ kind: "share", brand, title, url: link, ...(code ? { password: code } : {}), ...(size !== undefined ? { sizeBytes: size } : {}), upstream: "dian" });
+    }
+  }
+  return out;
+}
+
+async function dianSearch(row: SourceRow, creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  const ctx = req.mediaContext ?? {};
+  const tmdbId = typeof ctx.tmdbId === "number" && Number.isSafeInteger(ctx.tmdbId) && ctx.tmdbId > 0 ? ctx.tmdbId : 0;
+  if (!tmdbId) return replyFault("unsupported_context");
+  const mediaType = ctx.mediaType === "movie" ? "movie" : typeof ctx.mediaType === "string" ? "tv" : "";
+  if (!mediaType) return replyFault("unsupported_context");
+  if (req.channels?.length && !req.channels.includes("115") && !req.channels.includes("magnet")) return { status: "ok", results: [] };
+  if (!creds.dianEmail || !creds.dianPassword) return replyFault("auth");
+  const s = dianSession(row);
+  dianSeedCookies(s, creds.dianCookie);
+  await dianEnsureLogin(row, creds, s);
+  const detail = await dianApi(row, creds, s, "GET", "/resource-detail?key=" + encodeURIComponent(dianResourceKey(mediaType, tmdbId)));
+  const resource = record(detail.resource) ?? {};
+  const shares = Array.isArray(detail.shares) ? detail.shares : [];
+  const hits: MediaHit[] = [];
+  let unlockFailed = false;
+  let autoCount = 0;
+  for (const raw of shares) {
+    const share = record(raw); if (!share) continue;
+    const id = typeof share.id === "number" ? share.id : Number(share.id);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    if (typeof share.status === "string" && share.status && share.status !== "active") continue;
+    if (!share.resource_title && typeof resource.title === "string") share.resource_title = resource.title;
+    if (!share.media_type && typeof resource.media_type === "string") share.media_type = resource.media_type;
+    const title = dianTitle(share);
+    const existing = dianLinksFromShare(share);
+    const owned = share.is_unlocked === true || existing.links.length > 0;
+    const points = typeof share.unlock_cost === "number" ? share.unlock_cost : undefined;
+    if (existing.links.length) { hits.push(...dianHitsFromLinks(title, existing.links, existing.code, share)); continue; }
+    if (!(owned || points === 0 || creds.autoUnlock === true)) continue;
+    if (creds.autoUnlock === true && !owned) { autoCount++; if (autoCount > 10) continue; }
+    try {
+      const resourceId = typeof share.resource_id === "number" ? share.resource_id : Number(share.resource_id || 0);
+      const res = await dianApi(row, creds, s, "POST", "/unlock", { share_id: id, ...(resourceId > 0 ? { resource_id: resourceId } : {}) });
+      const payload = record(res.payload) ?? {};
+      const links = dianLinksFromShare(payload);
+      if (!links.links.length) { unlockFailed = true; continue; }
+      hits.push(...dianHitsFromLinks(title, links.links, links.code, share));
+    } catch { unlockFailed = true; }
+  }
+  if (unlockFailed) {
+    if (hits.length) return { status: "degraded", reason: "upstream", results: hits };
+    return replyFault("upstream");
+  }
+  return { status: "ok", results: hits };
+}
+
 export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<MediaReply> {
   const creds = credentialsOf(row);
   try {
@@ -725,6 +1454,10 @@ export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<M
     else if (row.type === "kiteyuan") reply = await kiteyuanSearch(row, creds, req);
     else if (row.type === "haisou") reply = await haisouSearch(row, creds, req);
     else if (row.type === "tg") reply = await tgSearch(row, creds, req);
+    else if (row.type === "gy") reply = await gySearch(row, creds, req);
+    else if (row.type === "mukaku") reply = await mukakuSearch(row, creds, req);
+    else if (row.type === "re0") reply = await re0Search(row, creds, req);
+    else if (row.type === "dian") reply = await dianSearch(row, creds, req);
     else reply = replyFault("protocol");
     if (reply.status !== "fault") {
       const filtered = reply.results.filter((hit) => validHit(hit, req.channels));
@@ -748,6 +1481,10 @@ const TYPE_CAPS: Record<SourceType, { media: Channel[]; subtitles: "none" | "tex
   prowlarr: { media: ["magnet"], subtitles: "none" },
   kiteyuan: { media: ["magnet"], subtitles: "none" },
   tg: { media: ["115", "magnet"], subtitles: "none" },
+  gy: { media: ["115", "magnet"], subtitles: "none" },
+  mukaku: { media: ["115", "magnet"], subtitles: "none" },
+  re0: { media: ["115", "magnet"], subtitles: "none" },
+  dian: { media: ["115", "magnet"], subtitles: "none" },
 };
 
 export interface SourceCaps { media: Channel[]; subtitles: "none" | "text-v1"; episode?: boolean; subtitleEpisode?: boolean }
@@ -822,6 +1559,35 @@ export async function probeSource(row: SourceRow): Promise<{ ok: boolean; messag
       const caps: SourceCaps = { ...TYPE_CAPS.tg };
       await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
       return { ok: true, message: "TG 频道检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "gy") {
+      const jar = gyEnsureJar(row, creds);
+      await gyGet(row, creds, jar, "/", creds.proxy?.trim() || undefined);
+      const caps: SourceCaps = { ...TYPE_CAPS.gy };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "观影检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "mukaku") {
+      if (!creds.mukakuToken) throw new Error("请填写不太灵 access_token");
+      const videos = await mukakuSearchVideos(row, creds, "沙丘");
+      if (videos[0]) await mukakuApi(row, creds, "GET", "getVideoDetail", { id: String(videos[0].id) });
+      const caps: SourceCaps = { ...TYPE_CAPS.mukaku };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "不太灵检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "re0") {
+      await re0Call(row, creds, "GET", "/api/open/ping");
+      const caps: SourceCaps = { ...TYPE_CAPS.re0 };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "RE0 检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "dian") {
+      const s = dianSession(row);
+      dianSeedCookies(s, creds.dianCookie);
+      await dianEnsureLogin(row, creds, s);
+      const caps: SourceCaps = { ...TYPE_CAPS.dian };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "癫影检测通过", caps, latencyMs: Date.now() - started };
     }
     const reply = await kiteyuanSearch(row, creds, { keyword: "test", channels: ["magnet"] });
     if (reply.status === "fault") throw new Error("纸鸢磁力检测失败");
