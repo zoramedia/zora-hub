@@ -4,7 +4,7 @@ description: >-
   以问答方式帮用户在自己的 Linux 机器或 NAS 上安装、升级 Zora（私人影院，Docker Compose，默认端口 3000）。
   本 Skill 自带远程镜像版 docker-compose.yml 和 .env 默认模板：不需要源码、git clone 或本地构建，
   按本机架构直接拉取对应的 Zora Web 镜像（amd64: pengnanke/zora-web，arm64: pengnanke/zora-web-arm）、pengnanke/zora-media-updater 和 postgres 的远程镜像。
-  安装时会先问用户是否一并安装 Zora Hub 聚合网关（推荐），安装完成后必须告知用户如何配置 Zora「设置 → 聚合网关」。
+  安装时会先问用户是否一并安装 Zora Hub 聚合网关（推荐）；选一起安装时脚本会先部署 Hub，再把地址、统一访问 Key 和三个开关自动写入 Zora。完成后确认开箱即可用，不再让用户手填。
   SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选。
   触发关键词：「安装 Zora」「部署 Zora」「把 Zora 装到服务器」「装个 Zora」「帮我安装 Zora」；给出本文件/链接并要求照做时也使用。
 ---
@@ -13,7 +13,7 @@ description: >-
 
 > **调用条件**：用户说「安装 Zora」「部署 Zora」「把 Zora 装到服务器」「帮我部署 Zora」，或给出本文件/链接要求照做时，就应加载并执行本 Skill。按本文流程先问是否安装 Zora Hub，再问 SSH 账号密码，不要跳步。
 
-你负责把 Zora 装起来：**先问用户是否一起安装 Zora Hub 聚合网关（推荐）**，再一项一项问清 SSH 信息，连上探测后给带品牌标注的部署路径编号菜单选择，按对话答案写两个文件，拉远程镜像、启动并验证；如果用户选了 Hub，就顺手把 Zora Hub 也装好。最后**必须**告诉用户怎么配置 Zora 的聚合网关。全程用用户的语言，默认中文。
+你负责把 Zora 装起来：**先问用户是否一起安装 Zora Hub 聚合网关（推荐）**，再一项一项问清 SSH 信息，连上探测后给带品牌标注的部署路径编号菜单选择。**最省事且最可靠的是直接运行同仓库的 install.sh**：它会按「先 Hub、后 Zora」顺序部署并把 Hub 地址、统一访问 Key、模型组 v1 与三个开关写进 Zora 的 .env，同时把 update.sh 存到安装目录。最后确认聚合网关已自动配置好（或只装 Zora 时说明以后接入方式）。全程用用户的语言，默认中文。
 
 > **第二种方式：终端脚本。** 用户如果不在 AI 对话里，也可以直接在 Linux 终端运行同目录的 [`install.sh`](./install.sh)：
 >
@@ -61,7 +61,7 @@ export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 - 每一步成功才继续；最后必须全部通过「验证清单」才算成功，再发「最终回复模板」。
 - **不要下载源码、不要 clone、不要 build、不要访问源码仓库。** 真正要写的就是两个文件：`docker-compose.yml` 和 `.env`。
 - 下文的 `$INSTALL_DIR`、`$WEB_PORT`、`$HUB_INSTALL_DIR`、`$HUB_PORT`、`$ZORA_ACCESS_PASSWORD` 等都是已确认的值；在同一次 SSH 会话 / 脚本里先设好再用。Docker 需要 sudo 时，给每个 `docker` / `docker compose` / 写文件 / 建目录命令加 `sudo`。
-- **不能漏发聚合网关配置步骤**：无论用户有没有选 Hub，安装成功后都要按第 7 步把“如何配置聚合网关”讲清楚。
+- **不能漏发聚合网关状态**：选一起安装时告知已经自动配置好（Hub 地址、统一 Key、三个开关都已写入 Zora）；只装 Zora 时按第 7 步说明以后接入方式。不要引导用户重复手填已经自动写入的值。
 
 **安装成功的标准**：`docker compose ps -a` 里 `web` 为 running/healthy、`postgres` 为 healthy、`updater` 为 running；`curl -fsS http://127.0.0.1:$WEB_PORT/api/health` 返回 `{"status":"ok"}`；`/login` 返回 200；`/api/auth/bootstrap` 返回 200（按用户意愿设好密码后 `passwordSet:true`）；Postgres 可接受连接；`/app/data` 挂载存在。若选了 Hub，还要通过第 6 步的 Hub 验证清单。
 
@@ -78,11 +78,13 @@ export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 - 如果用户本机是 Windows/macOS 而没有 Linux + Docker 环境：告诉用户本 Skill 只支持 Linux + Docker（NAS 也算）；可以改用一台 Linux 主机 / 虚拟机。
 
 
+> **2026-12-31 起：** 一键脚本的顺序是**先部署 Zora Hub，再部署 Zora**，然后自动把 Hub 地址、统一访问 Key、模型组 `v1` 和模型/TMDB/片源的三个开关写入 Zora 的 `.env`。选一起安装时不需要再手工填「聚合网关」。脚本还会下载 `update.sh` 到安装目录，供以后手动更新 updater 和 Hub；Zora Web 自己在页面里点检查更新。详细更新说明见 `UPGRADE.md`。下面的手工流程如与脚本不一致，以 `install.sh` 行为为准。
+
 ## 第 1 步：先问是否一起安装 Zora Hub（推荐）
 
 **在问 SSH 信息之前，先只问这一个问题，等用户回答：**
 
-> 这次要一起安装 **Zora Hub 聚合网关** 吗？**推荐一起安装**：一个统一访问 Key 就能管理模型、片源、TMDB 和外部库 Webhook，模型可按组故障转移，片源可由 Hub 聚合调度；Hub 不可用时 Zora 会自动回退本机配置。
+> 这次要一起安装 **Zora Hub 聚合网关** 吗？**推荐一起安装**：一个统一访问 Key 就能管理模型、片源、TMDB 和外部库 Webhook，模型和 TMDB 优先走 Hub（Hub 没配置或失败时自动回退本机），片源同时使用 Hub 与 Zora 本机配置；不接 Hub 也能完整使用。
 >
 > 1. ★ 推荐：一起安装 Zora Hub（同一台服务器，默认端口 26791）
 > 2. 只安装 Zora（以后想用聚合网关再单独装 Hub）
@@ -620,18 +622,19 @@ Zora
 Zora Hub 聚合网关
 - 管理后台：http://<主机IP或域名>:<HUB_PORT>/login
 - 管理员：<HUB_ADMIN_USERNAME> / <HUB_ADMIN_PASSWORD>
-- 统一访问 Key：登录 Hub 后台 →「设置」→「统一访问 Key」点显示 / 复制
+- 统一访问 Key：<HUB_ACCESS_KEY>（安装时已自动写入 Zora）
 - 安装目录：<HUB_INSTALL_DIR> · 数据卷 zorahub_zorahub_appdata · SQLite：/app/data/zora-hub.sqlite
 - 日志：cd <HUB_INSTALL_DIR> && docker compose logs -f app
 
-现在配置聚合网关（Zora → 设置 → 聚合网关，或 http://<主机>:<WEB_PORT>/settings?tab=hub）
-1. Hub 地址填：http://<服务器局域网IP>:<HUB_PORT>。把 <服务器局域网IP> 换成这台服务器的局域网 IP；只填根地址，不要带 /v1 或 /connector，也不要填 127.0.0.1。
-2. 统一访问 Key：填 Hub 后台「设置」页里的 Key（zh_ 开头）。
-3. 模型组路径：v1（按 Hub 里的路由组改）；Hub 超时保持 15000。
-4. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」→ 点「保存」→ 点「测试连接」。
-5. 如果测试提示某项没配置：先到 Hub 后台「模型池 → 路由组 v1」「片源」「TMDB 源」添加并启用对应源，再回 Zora 重测。
+聚合网关已自动配置好（Zora →「设置 → 聚合网关」）
+- Hub 地址：http://<服务器局域网IP>:<HUB_PORT>（只填根地址，不带 /v1 或 /connector）
+- 统一访问 Key：<HUB_ACCESS_KEY>（zh_ 开头，已自动写入 Zora）
+- 模型组路径：v1；「模型优先走 Hub」「片源同时使用 Hub 和本机」「TMDB 优先走 Hub」三个开关全部打开
 
-提示：Hub 只是优先；不可用 / 超时会自动回退到 Zora 本机配置，原配置不会丢。要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
+已启用 MVP：默认片源 TPB (Apibay)、纸鸢磁力、Sukebei、U3C3；Hub 与本机片源合并使用。
+模型/TMDB：Hub 没配置或请求失败自动用 Zora 自己的配置；到 Hub「模型池」添加模型并加入 v1 后自动优先走 Hub。
+更新：Zora Web 在页面「设置 → 软件更新」点「检查更新 → 立即更新」；updater / Hub 用 <INSTALL_DIR>/update.sh（不带参数更新两者）。
+提示：要用入库通知时，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
 想接自己的片源？Zora Hub 是 MIT 开源项目，可自行二次开发；后台「片源」页的《片源开发规范》就是入口：https://github.com/zoramedia/zora-hub
 ```
 
@@ -653,7 +656,7 @@ Zora 已安装成功 ✅
 3. 模型组路径：v1（按 Hub 路由组改）；Hub 超时保持 15000。
 4. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」→ 保存 → 测试连接。
 5. 测试失败时先到 Hub 后台「模型池 / 路由组 v1 / 片源 / TMDB 源」添加并启用对应源，再回来重测。
-Hub 只做优先；超时 / 不可达会自动回退 Zora 本机配置，本机配置保留。要把入库通知也聚合，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
+模型与 TMDB 优先走 Hub，但 Hub 没配置或失败时自动用 Zora 自己的；片源会同时使用 Zora 本机配置和 Hub 配置。要把入库通知也聚合，在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
 Zora Hub 是 MIT 开源项目，可自行二次开发；尤其可按 Hub 后台「片源」页的《片源开发规范》适配自己的片源：https://github.com/zoramedia/zora-hub
 ```
 

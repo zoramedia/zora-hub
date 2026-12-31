@@ -59,7 +59,7 @@ docker compose down                           # 停止（保留数据卷）
 
 不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。这个 Skill 自带 `docker-compose.yml` 和 `.env` 默认模板：AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，按对话答案改好模板后直接拉 Docker Hub 镜像启动并验证——**不需要 clone 代码或本地构建**。上面的 Docker Compose 传统方式仍然可用。
 
-要安装 Zora 本身？把 [`skills/zora-install/SKILL.md`](./skills/zora-install/SKILL.md) 交给 AI，说「按这个 skill 安装 Zora」。它不需要源码，纯拉取远程镜像；安装时会先问是否一并安装 Zora Hub（推荐），装完还会说明如何配置 Zora「设置 → 聚合网关」。
+要安装 Zora 本身？把 [`skills/zora-install/SKILL.md`](./skills/zora-install/SKILL.md) 交给 AI，说「按这个 skill 安装 Zora」。它不需要源码，纯拉取远程镜像；安装时会先问是否一并安装 Zora Hub（推荐）。选择一起安装时，脚本会先部署 Hub，再自动把 Hub 地址、统一访问 Key、模型组 v1 和模型/TMDB/片源三个开关写入 Zora，并把 update.sh 保存到安装目录。
 
 ### 脚本一键安装（第二种方式）
 
@@ -69,7 +69,11 @@ docker compose down                           # 停止（保留数据卷）
 bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
 ```
 
-脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证，最后输出聚合网关配置说明，并把完整安装信息（含访问密码和聚合网关配置）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
+脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证。一起安装时会**先起 Hub**（用可访问的局域网 IP+端口），再把 Hub 地址、统一访问 Key、模型组 v1 和三个开关自动写入 Zora 的 `.env`，无需手工填「聚合网关」：装好即 MVP 可用。完整安装信息（含访问密码、Hub 地址和统一 Key）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。`update.sh` 会同时下载到 `$INSTALL_DIR/update.sh`（Hub 目录也有一个副本）。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
+
+### 更新脚本（update.sh）
+
+安装脚本会把 [`skills/zora-install/update.sh`](./skills/zora-install/update.sh) 下载到 `$INSTALL_DIR/update.sh`。不带参数会更新 **updater** 和已安装的 **Zora Hub**（拉镜像、更新前备份 Hub SQLite、重建容器并等健康检查）；也可只更新一个：`bash update.sh updater` 或 `bash update.sh hub`。**Zora Web 不用此脚本**：在 Zora「设置 → 软件更新」点「检查更新 → 立即更新」即可。详细的服务更新方式与手动升级命令见 [UPGRADE.md](./UPGRADE.md)。
 
 ## 按 CPU 架构分别发布的镜像
 
@@ -87,7 +91,7 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建，工作流是 `.github/workflows/build-zora-hub.yml`。每次构建前会清理无关 SDK、Docker 垃圾并删除旧的已完成运行；不使用持久 Actions 缓存。可以在 Actions 页面手动运行，或推送 `build-YYYYMMDD` 形式的 tag 触发。触发后工作流会先拉取当前的 `latest`，给它打日期备份 tag 并推送（同名已存在则顺延 `-2`、`-3`，不覆盖其他镜像），然后再构建新镜像、以 `IMAGE_TAG=latest` 只推送 `latest`。推 `build-YYYYMMDD` tag 触发时，日期部分就是旧 `latest` 的备份 tag；在 Actions 页面手动运行时可填 `backup_tag` 指定旧的备份日期 tag，留空则自动按旧镜像构建日期（Asia/Shanghai）生成；`source_ref` 选择要构建的代码。不再在 amd64 主机上用 QEMU 编译 ARM 镜像。
 ## 接入 Zora
 
-在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径，按需勾选模型 / 片源 / TMDB 优先走 Hub；连接失败会回退 Zora 本机配置。
+在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径。**模型与 TMDB 优先走 Hub**，Hub 没有配置可用模型 / TMDB 源或请求失败时自动使用 Zora 自己的配置；**片源同时使用 Zora 本机的片源配置和 Hub 聚合片源**，结果合并去重。通过 `install.sh` 同时安装 Hub 时，这些会自动配置好。
 
 | Zora 侧设置 | 填写内容 |
 | --- | --- |
@@ -96,7 +100,7 @@ Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建�
 | 模型组路径 | `v1`（或 `v2`、`v3`… 对应的路由组名，不带斜杠；Model ID 自动使用 `auto`） |
 | Hub 超时 | 默认 `15000`；填完点「保存」→「测试连接」 |
 
-Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`、`/3` 与 `/webhook/library-landed`。TMDB 图片统一使用官方 `https://image.tmdb.org/t/p`，不再经过 Hub 图片代理；Hub 的 `/img/t/p` 接口仍供其他客户端使用，默认回源官方图片 CDN。先把 Hub 的模型池 / 路由组、片源、TMDB 源配好再测试。
+Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`、`/3` 与 `/webhook/library-landed`。TMDB 图片统一使用官方 `https://image.tmdb.org/t/p`，不再经过 Hub 图片代理；Hub 的 `/img/t/p` 接口仍供其他客户端使用，默认回源官方图片 CDN。新安装的 Hub 默认已启用四个免账号片源（TPB (Apibay)、纸鸢磁力、Sukebei、U3C3）和一个无认证 TMDB 源，不需要先手配片源 / TMDB；模型由管理员按需在 Hub 的模型池添加。
 
 ## 配置项
 

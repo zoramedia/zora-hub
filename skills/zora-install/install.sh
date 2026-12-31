@@ -12,6 +12,9 @@
 #   ZORA_HUB_PORT=26791              可选 Zora Hub 端口
 #   ZORA_HUB_ADMIN_USERNAME=admin    可选 Hub 管理员名
 #   ZORA_HUB_ADMIN_PASSWORD=...      可选 Hub 管理员密码
+#   ZORA_HUB_ACCESS_KEY=zh_...       可选 Hub 统一访问 Key（留空自动生成并写入双方配置）
+#   ZORA_HUB_PUBLIC_URL=...          可选 Zora 连接 Hub 的基础地址（留空用 http://<局域网IP>:<HUB_PORT>）
+#   ZORA_LAN_IP=...                  可选本机局域网 IP（自动探测失败时手填）
 #   ZORA_MIRRORS="..."               可选，自定义镜像源（空格分隔，优先于内置列表）
 #   ZORA_YES=1                       跳过询问 Hub 选择（按推荐一起装）
 #   ZORA_NO_DOCKER_INSTALL=1         不要提示自动安装 Docker
@@ -39,13 +42,14 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'HELP'
 Zora 一键安装脚本（远程镜像版）
 用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
-会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐），并引导配置聚合网关。
+会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐）。选择一起安装时会先部署 Hub，再把地址、统一访问 Key 和开关自动写入 Zora（开箱即用 MVP）。
 安装后也可以自行二次开发 Zora Hub（尤其片源适配）：https://github.com/zoramedia/zora-hub
 无交互时可用 ZORA_INSTALL_HUB=1|0、ZORA_INSTALL_DIR、ZORA_WEB_PORT、ZORA_ACCESS_PASSWORD 等环境变量。
 HELP
   exit 0
 fi
 
+UPDATE_SCRIPT_URL="${ZORA_UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/update.sh}"
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t zora-install.XXXXXX)"
 cleanup_tmp() { [ -n "${TMP_DIR:-}" ] && rm -rf "$TMP_DIR"; }
 trap cleanup_tmp EXIT
@@ -133,11 +137,26 @@ generate_password() {
   printf '%s' "$p"
 }
 
+# 选择 Zora 能从容器里访问到 Hub 的地址：优先局域网 IP，其次主机名解析地址，最后回退默认路由网关/环回。
+detect_lan_ip() {
+  local ip=""
+  if [ -n "${ZORA_LAN_IP:-}" ]; then printf '%s' "$ZORA_LAN_IP"; return 0; fi
+  if have ip; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$ip" ] && have hostname; then
+    ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^127\.' | head -n1 || true)"
+  fi
+  if [ -z "$ip" ] && have ip; then ip="$(ip -4 route 2>/dev/null | awk '/^default/ {print $3; exit}' || true)"; fi
+  if [ -z "$ip" ]; then ip="127.0.0.1"; fi
+  printf '%s' "$ip"
+}
+
 printf '\n%s Zora 一键安装脚本 %s（远程镜像版 · 不需要源码）\n' "$C_BOLD" "$C_RESET"
 printf '   镜像按本机架构自动选择：Zora Web / Zora Hub 的 amd64、arm64 版本。\n'
 printf '   更新助手：pengnanke/zora-media-updater:latest；数据库：postgres:16-alpine\n'
 
-section "1/5 检查运行环境"
+section "1/6 检查运行环境"
 [ "$(uname -s)" = "Linux" ] || fail "此脚本只支持 Linux + Docker（NAS 也算）。"
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -188,8 +207,10 @@ if ! docker info >/dev/null 2>&1; then
 fi
 "${DOCKER[@]}" compose version >/dev/null 2>&1 || fail "未检测到 Docker Compose v2（docker compose）。请先安装 Compose v2 插件。"
 ok "Docker 和 Docker Compose v2 可用"
+LAN_IP="$(detect_lan_ip)"
+info "本机地址推测：$LAN_IP（如不对可用 ZORA_LAN_IP 覆盖）"
 
-section "2/5 选择 Zora Hub"
+section "2/6 选择 Zora Hub"
 INSTALL_HUB=""
 case "${ZORA_INSTALL_HUB:-}" in
   1|y|Y|yes|YES|true|TRUE) INSTALL_HUB=1 ;;
@@ -233,7 +254,7 @@ if [ "$INSTALL_HUB" = "1" ] && zorahub_project_exists; then
 fi
 
 
-section "3/5 填写安装参数（直接回车使用默认值）"
+section "3/6 填写安装参数（直接回车使用默认值）"
 if [ -n "${ZORA_INSTALL_DIR:-}" ]; then
   INSTALL_DIR="$ZORA_INSTALL_DIR"
 else
@@ -313,14 +334,17 @@ if [ "$INSTALL_HUB" = "1" ]; then
       HUB_ADMIN_PASSWORD=""
     done
   fi
+  if [ -n "${ZORA_HUB_ACCESS_KEY:-}" ]; then HUB_ACCESS_KEY="$ZORA_HUB_ACCESS_KEY"; else HUB_ACCESS_KEY="zh_$(generate_password)"; fi
+  HUB_URL="${ZORA_HUB_PUBLIC_URL:-http://$LAN_IP:$HUB_PORT}"
   ok "Zora Hub：$HUB_INSTALL_DIR（端口 $HUB_PORT，管理员 $HUB_ADMIN_USERNAME）"
+  info "Hub 地址：$HUB_URL（稍后会自动写入 Zora 聚合网关配置）"
 fi
 
 export WEB_PORT
-if [ "$INSTALL_HUB" = "1" ]; then export HUB_PORT HUB_ADMIN_USERNAME HUB_ADMIN_PASSWORD; fi
+if [ "$INSTALL_HUB" = "1" ]; then export HUB_PORT HUB_ADMIN_USERNAME HUB_ADMIN_PASSWORD HUB_ACCESS_KEY HUB_URL; fi
 unset COMPOSE_PROJECT_NAME
 
-section "4/5 写入配置并拉取 Zora 远程镜像"
+section "4/6 写入 Zora 配置"
 
 info "正在写入 $INSTALL_DIR/docker-compose.yml ..."
 cat > "$INSTALL_DIR/docker-compose.yml" <<'ZORA_COMPOSE_YAML'
@@ -423,6 +447,19 @@ EOF
 ) || fail "写 .env 失败"
 chmod 600 "$INSTALL_DIR/.env" 2>/dev/null || true
 
+if [ "$INSTALL_HUB" = "1" ]; then
+  cat >> "$INSTALL_DIR/.env" <<EOF
+
+# 由安装脚本自动接入同一次安装的 Zora Hub（已有 .env 的旧安装不会被改）
+ZORA_HUB_BASE_URL=$HUB_URL
+ZORA_HUB_ACCESS_KEY=$HUB_ACCESS_KEY
+ZORA_HUB_MODEL_GROUP=v1
+ZORA_HUB_USE_MODELS=1
+ZORA_HUB_USE_SOURCES=1
+ZORA_HUB_USE_TMDB=1
+EOF
+fi
+
 cd "$INSTALL_DIR"
 "${DOCKER[@]}" compose config -q || fail "docker compose 配置校验失败，请检查 docker-compose.yml / .env。"
 ok "Zora 的 docker-compose.yml 和 .env 已写入"
@@ -459,14 +496,6 @@ pull_image() {
   return 1
 }
 
-if ! pull_image "$WEB_IMAGE"; then fail "Zora Web 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
-if ! pull_image pengnanke/zora-media-updater:latest; then fail "Zora 更新助手镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
-if ! pull_image postgres:16-alpine library/postgres:16-alpine; then fail "Postgres 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
-ok "Zora 所需的 3 个远程镜像已准备好"
-
-info "启动 Zora 服务 ..."
-"${DOCKER[@]}" compose up -d --pull never || fail "docker compose up 失败，请看上面的报错。"
-
 wait_http() {
   local url="$1" needle="$2" body i
   for ((i=1; i<=90; i++)); do
@@ -479,40 +508,9 @@ wait_http() {
   return 1
 }
 
-if ! wait_http "http://127.0.0.1:$WEB_PORT/api/health" '"status":"ok"'; then
-  "${DOCKER[@]}" compose logs --tail=150 web || true
-  fail "Zora 健康检查超时，请检查日志。"
-fi
-echo
-ok "Zora 健康检查通过"
-
-LOGIN_CODE="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/login" || true)"
-[ "$LOGIN_CODE" = "200" ] || fail "Zora /login 返回 $LOGIN_CODE（期望 200）。"
-"${DOCKER[@]}" compose exec -T postgres pg_isready -U zora -d zora >/dev/null || fail "Postgres 健康检查失败。"
-
-BOOTSTRAP="$(curl -fsS --max-time 10 "http://127.0.0.1:$WEB_PORT/api/auth/bootstrap" || true)"
-[[ "$BOOTSTRAP" == *'"singleUser":true'* ]] || fail "Zora bootstrap 返回异常：$BOOTSTRAP"
-if [[ "$BOOTSTRAP" == *'"passwordSet":false'* ]]; then
-  SET_RESULT="$(printf '{"password":"%s"}' "$ZORA_ACCESS_PASSWORD" | curl -fsS --max-time 15 -X POST "http://127.0.0.1:$WEB_PORT/api/auth/password" \
-    -H "Origin: http://127.0.0.1:$WEB_PORT" -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' --data-binary @- || true)"
-  [[ "$SET_RESULT" == *'"passwordSet":true'* ]] || fail "设置 Zora 访问密码失败：$SET_RESULT"
-  ok "Zora 访问密码已设置"
-else
-  warn "检测到已有访问密码，本次未改动密码。"
-fi
-
-# 写入 current-web-digest，让全新安装的软件更新页可以比较并一键更新。
-WEB_DIGEST="$("${DOCKER[@]}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$WEB_IMAGE" | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | sed -n '1p' || true)"
-if [ -n "$WEB_DIGEST" ] && printf '%s\n' "$WEB_DIGEST" | "${DOCKER[@]}" compose exec -T updater sh -c 'cat > /state/current-web-digest'; then
-  ok "更新助手状态已初始化"
-else
-  warn "未能写入更新助手 digest；不影响 Zora 运行，一键更新检查可能显示未知。"
-fi
-"${DOCKER[@]}" compose ps -a
-ok "Zora 安装并验证通过"
-
+# 先装 Hub：拿到可访问地址与统一 Key 后再启动 Zora，让 Zora 首次启动即读到自动配置。
 if [ "$INSTALL_HUB" = "1" ]; then
-  section "5/5 安装 Zora Hub 聚合网关"
+  section "5/6 先安装 Zora Hub 聚合网关"
   info "正在写入 $HUB_INSTALL_DIR/docker-compose.yml ..."
   cat > "$HUB_INSTALL_DIR/docker-compose.yml" <<'ZORA_HUB_COMPOSE_YAML'
 name: zorahub
@@ -555,12 +553,12 @@ HUB_PORT=$HUB_PORT
 ZORA_HUB_IMAGE=$HUB_IMAGE
 
 # 可选：对外地址前缀；可留空，或填 http://<host>:<端口>
-PUBLIC_BASE_URL=
+PUBLIC_BASE_URL=$HUB_URL
 
 # 可选：留空自动生成并存到数据卷，已有数据后不要再改
 CONFIG_ENCRYPTION_KEY=
 # 可选：留空自动生成 zh_…，登录后台「设置」页查看
-HUB_ACCESS_KEY=
+HUB_ACCESS_KEY=$HUB_ACCESS_KEY
 # 可选：SQLite 文件默认 /app/data/zora-hub.sqlite（在 zorahub_appdata 卷）
 # HUB_DB_PATH=/app/data/zora-hub.sqlite
 EOF
@@ -579,9 +577,57 @@ EOF
   HUB_LOGIN_CODE="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HUB_PORT/login" || true)"
   [ "$HUB_LOGIN_CODE" = "200" ] || fail "Zora Hub /login 返回 $HUB_LOGIN_CODE（期望 200）。"
   "${DOCKER[@]}" compose exec -T app ls -l /app/data/zora-hub.sqlite >/dev/null || fail "Zora Hub 数据库文件不存在。"
+  HUB_INFO="$(curl -fsS --max-time 10 -H "Authorization: Bearer $HUB_ACCESS_KEY" "http://127.0.0.1:$HUB_PORT/hub-info.json" || true)"
+  [[ "$HUB_INFO" == *'"protocol":"zora-hub-info"'* ]] || fail "Zora Hub hub-info 验证失败，请检查日志。"
+  ok "Zora Hub 能力接口验证通过（统一访问 Key 已生成）"
   "${DOCKER[@]}" compose ps
   ok "Zora Hub 安装并验证通过"
 fi
+
+cd "$INSTALL_DIR"
+section "6/6 拉取并启动 Zora 远程镜像"
+
+if ! pull_image "$WEB_IMAGE"; then fail "Zora Web 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
+if ! pull_image pengnanke/zora-media-updater:latest; then fail "Zora 更新助手镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
+if ! pull_image postgres:16-alpine library/postgres:16-alpine; then fail "Postgres 镜像拉取失败。可设置可用镜像源（ZORA_MIRRORS）或代理后重试。"; fi
+ok "Zora 所需的 3 个远程镜像已准备好"
+
+info "启动 Zora 服务 ..."
+"${DOCKER[@]}" compose up -d --pull never || fail "docker compose up 失败，请看上面的报错。"
+
+if ! wait_http "http://127.0.0.1:$WEB_PORT/api/health" '"status":"ok"'; then
+  "${DOCKER[@]}" compose logs --tail=150 web || true
+  fail "Zora 健康检查超时，请检查日志。"
+fi
+echo
+ok "Zora 健康检查通过"
+
+LOGIN_CODE="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/login" || true)"
+[ "$LOGIN_CODE" = "200" ] || fail "Zora /login 返回 $LOGIN_CODE（期望 200）。"
+"${DOCKER[@]}" compose exec -T postgres pg_isready -U zora -d zora >/dev/null || fail "Postgres 健康检查失败。"
+
+BOOTSTRAP="$(curl -fsS --max-time 10 "http://127.0.0.1:$WEB_PORT/api/auth/bootstrap" || true)"
+[[ "$BOOTSTRAP" == *'"singleUser":true'* ]] || fail "Zora bootstrap 返回异常：$BOOTSTRAP"
+if [[ "$BOOTSTRAP" == *'"passwordSet":false'* ]]; then
+  SET_RESULT="$(printf '{"password":"%s"}' "$ZORA_ACCESS_PASSWORD" | curl -fsS --max-time 15 -X POST "http://127.0.0.1:$WEB_PORT/api/auth/password" \
+    -H "Origin: http://127.0.0.1:$WEB_PORT" -H 'Sec-Fetch-Site: same-origin' -H 'Content-Type: application/json' --data-binary @- || true)"
+  [[ "$SET_RESULT" == *'"passwordSet":true'* ]] || fail "设置 Zora 访问密码失败：$SET_RESULT"
+  ok "Zora 访问密码已设置"
+else
+  warn "检测到已有访问密码，本次未改动密码。"
+fi
+
+# 写入 current-web-digest，让全新安装的软件更新页可以比较并一键更新。
+WEB_DIGEST="$("${DOCKER[@]}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$WEB_IMAGE" | sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | sed -n '1p' || true)"
+if [ -n "$WEB_DIGEST" ] && printf '%s\n' "$WEB_DIGEST" | "${DOCKER[@]}" compose exec -T updater sh -c 'cat > /state/current-web-digest'; then
+  ok "更新助手状态已初始化"
+else
+  warn "未能写入更新助手 digest；不影响 Zora 运行，一键更新检查可能显示未知。"
+fi
+"${DOCKER[@]}" compose ps -a
+ok "Zora 安装并验证通过"
+
+
 
 section "安装完成"
 
@@ -592,7 +638,7 @@ cat <<EOF
 Zora 安装完成
 ==============================================================
 
-Zora 地址：http://<服务器IP>:$WEB_PORT/    （本机：http://127.0.0.1:$WEB_PORT/）
+Zora 地址：http://$LAN_IP:$WEB_PORT/    （本机：http://127.0.0.1:$WEB_PORT/）
 Zora 访问密码：$ZORA_ACCESS_PASSWORD
 Zora 部署目录：$INSTALL_DIR
 数据卷：zora_pgdata · zora_zora-data · zora_updater-state
@@ -602,44 +648,43 @@ EOF
 if [ "$INSTALL_HUB" = "1" ]; then
 cat <<EOF
 
-Zora Hub 管理后台：http://<服务器IP>:$HUB_PORT/login
+Zora Hub 管理后台：$HUB_URL/login
 Zora Hub 管理员：$HUB_ADMIN_USERNAME / $HUB_ADMIN_PASSWORD
 Zora Hub 部署目录：$HUB_INSTALL_DIR
 数据卷：zorahub_zorahub_appdata · SQLite：/app/data/zora-hub.sqlite
-统一访问 Key：登录 Hub 后台 →「设置」页查看并复制（zh_ 开头）
+统一访问 Key：$HUB_ACCESS_KEY
+（安装时已自动写入 Zora「设置 → 聚合网关」，无需手动复制）
 EOF
 fi
 
-cat <<EOF
-
-================ 配置聚合网关（安装完成后必做） ================
-1. 打开 Zora →「设置 → 聚合网关」：
-   http://<服务器IP>:$WEB_PORT/settings?tab=hub
-EOF
 if [ "$INSTALL_HUB" = "1" ]; then
-  printf '2. Hub 地址：http://<服务器局域网IP>:%s\n' "$HUB_PORT"
-else
-  printf '2. Hub 地址：http://<服务器局域网IP>:<HUB_PORT>\n'
-fi
-cat <<'EOF'
-   （把 <服务器局域网IP> 换成这台服务器的局域网 IP；只填根地址，不要带 /v1、/v2 或 /connector。）
-3. 统一访问 Key：填 Hub 后台「设置」页里的统一访问 Key（zh_ 开头）。
-4. 模型组路径填 v1（或你在 Hub 里的路由组名）；Hub 超时保持 15000。
-5. 勾选「模型优先走 Hub」「片源优先走 Hub」「TMDB 优先走 Hub（含图片）」
-   → 点「保存」→ 点「测试连接」。
-6. 如果测试提示某项没配置：先到 Hub 后台的「模型池」「路由组 v1」「片源」
-   「TMDB 源」添加并启用对应源，再回 Zora 重测。
-   可选：在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选
-   「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
-提示：Hub 只是优先；超时或不可达时会自动回退到 Zora 本机配置，原配置不会丢。
-
-想接自己的片源？Zora Hub 是 MIT 开源项目，可自行二次开发——尤其适合按 Hub 后台「片源」页的《片源开发规范》适配自定义片源。
-GitHub：https://github.com/zoramedia/zora-hub
-EOF
-if [ "$INSTALL_HUB" != "1" ]; then
-  echo "   （这次未安装 Zora Hub；先装好 Hub，并配置它的模型组、片源和 TMDB 源后再填。）"
-fi
 cat <<EOF
+
+聚合网关已自动配置好（Zora →「设置 → 聚合网关」）：
+- Hub 地址：$HUB_URL
+- 统一访问 Key：$HUB_ACCESS_KEY
+- 模型组路径：v1
+- 开关：「模型优先走 Hub」「片源同时使用 Hub 和本机」「TMDB 优先走 Hub」全部打开
+
+开箱即用 MVP：
+- 默认片源已启用：TPB (Apibay)、纸鸢磁力、Sukebei、U3C3；Hub 与本机片源会一起使用。
+- TMDB：Hub 默认 TMDB 可用；Hub 没配置 TMDB 时自动用 Zora 自己的。
+- 模型：Hub 还没有可用模型时自动用 Zora 自己的；到 Hub「模型池」添加模型并加入 v1 后自动优先走 Hub。
+- 可选：在 Zora「设置 → 播放」的「自定义入库 Webhook」勾选「使用聚合网关 webhook」，再到 Hub「外部库 Webhooks」添加目标。
+EOF
+else
+cat <<EOF
+
+本次未安装 Zora Hub。以后接入：到 Zora「设置 → 聚合网关」填 Hub 根地址（http://<服务器IP>:<HUB_PORT>）、统一访问 Key，模型组 v1，并打开三个开关。
+EOF
+fi
+
+cat <<EOF
+
+更新（Zora 不用脚本）：
+  - Zora Web：Zora →「设置 → 软件更新」→「检查更新」→「立即更新到 latest」。
+  - Updater / Hub：bash "$INSTALL_DIR/update.sh"（不带参数同时更新 updater 与已安装的 Hub）。
+    也支持：bash "$INSTALL_DIR/update.sh" updater  或  bash "$INSTALL_DIR/update.sh" hub
 
 后续常用：
   cd "$INSTALL_DIR" && docker compose logs -f web
@@ -651,6 +696,39 @@ cat <<EOF
 EOF
 } > "$REPORT_FILE"
 chmod 600 "$REPORT_FILE" 2>/dev/null || true
+
+UPDATE_STATE_FILE="$INSTALL_DIR/.zora-install.env"
+{
+  printf 'ZORA_INSTALL_DIR=%q\n' "$INSTALL_DIR"
+  if [ "$INSTALL_HUB" = "1" ]; then printf 'ZORA_HUB_INSTALL_DIR=%q\n' "$HUB_INSTALL_DIR"; fi
+} > "$UPDATE_STATE_FILE"
+chmod 600 "$UPDATE_STATE_FILE" 2>/dev/null || true
+
+write_update_script() {
+  local target="$1" self="${BASH_SOURCE[0]:-}" src=""
+  if [ -n "$self" ] && [ -f "$(dirname -- "$self")/update.sh" ]; then
+    src="$(dirname -- "$self")/update.sh"
+  fi
+  if [ -n "$src" ] && [ "$src" != "$target" ] && cp "$src" "$target"; then
+    chmod +x "$target" 2>/dev/null || true
+    return 0
+  fi
+  if have curl && curl -fsSL --max-time 40 "$UPDATE_SCRIPT_URL" -o "$target"; then
+    chmod +x "$target" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$target" 2>/dev/null || true
+  return 1
+}
+
+if write_update_script "$INSTALL_DIR/update.sh"; then
+  ok "更新脚本已保存：$INSTALL_DIR/update.sh"
+  if [ "$INSTALL_HUB" = "1" ]; then cp "$INSTALL_DIR/update.sh" "$HUB_INSTALL_DIR/update.sh" 2>/dev/null || true; fi
+  if [ "$INSTALL_HUB" = "1" ]; then cp "$UPDATE_STATE_FILE" "$HUB_INSTALL_DIR/.zora-install.env" 2>/dev/null || true; fi
+else
+  warn "update.sh 下载失败；稍后可重新执行安装脚本，或从 $UPDATE_SCRIPT_URL 下载到 $INSTALL_DIR/update.sh。"
+fi
+
 
 printf '\n%s✅ Zora 已安装成功%s\n' "$C_GREEN" "$C_RESET"
 cat "$REPORT_FILE"

@@ -120,6 +120,29 @@ async function apiAuthorized(request: import("fastify").FastifyRequest, reply: i
 
 fastify.get("/health", async () => ({ status: "ok", service: "zora-hub" }));
 
+// Authenticated, read-only capability counts used by Zora to choose local-vs-Hub
+// fallbacks without sending a user-visible request just to discover an empty section.
+fastify.get("/hub-info.json", async (request, reply) => {
+  if (!(await apiAuthorized(request, reply))) return;
+  const groups = await query<{ slug: string; name: string; enabled: boolean; model_count: number | string }>(
+    `SELECT g.slug, g.name, g.enabled, count(m.id) FILTER (WHERE gm.enabled = 1 AND m.enabled = 1) AS model_count
+       FROM hub_groups g
+       LEFT JOIN hub_group_models gm ON gm.group_id = g.id
+       LEFT JOIN hub_models m ON m.id = gm.model_id
+      GROUP BY g.id ORDER BY g.id`,
+  );
+  const models = await one<{ total: number; enabled: number }>("SELECT count(*) AS total, count(*) FILTER (WHERE enabled) AS enabled FROM hub_models");
+  const tmdb = await one<{ total: number; enabled: number }>("SELECT count(*) AS total, count(*) FILTER (WHERE enabled) AS enabled FROM hub_tmdb_sources");
+  const sources = await one<{ total: number; enabled: number }>("SELECT count(*) AS total, count(*) FILTER (WHERE enabled) AS enabled FROM hub_sources");
+  return reply.send({
+    protocol: "zora-hub-info", protocolVersion: 1, generatedAt: new Date().toISOString(),
+    groups: groups.map((group) => ({ slug: group.slug, name: group.name, enabled: Boolean(group.enabled), modelCount: Number(group.model_count) || 0 })),
+    models: Number(models?.total) || 0, enabledModels: Number(models?.enabled) || 0,
+    tmdb: { enabled: Number(tmdb?.enabled) || 0, total: Number(tmdb?.total) || 0 },
+    sources: { enabled: Number(sources?.enabled) || 0, total: Number(sources?.total) || 0 },
+  });
+});
+
 fastify.get("/", async (_request, reply) => reply.redirect("/admin"));
 
 fastify.get("/login", async (request, reply) => {
