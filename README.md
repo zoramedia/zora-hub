@@ -59,7 +59,17 @@ docker compose down                           # 停止（保留数据卷）
 
 不想自己敲命令？把 [`skills/zora-hub-install/SKILL.md`](./skills/zora-hub-install/SKILL.md) 交给你的 AI（或提供该文件的 raw URL），说「按这个 skill 帮我安装 Zora Hub」。这个 Skill 自带 `docker-compose.yml` 和 `.env` 默认模板：AI 会先检查环境、给出推荐的部署路径和端口，问清服务器信息和管理员账号，按对话答案改好模板后直接拉 Docker Hub 镜像启动并验证——**不需要 clone 代码或本地构建**。上面的 Docker Compose 传统方式仍然可用。
 
-要安装 Zora 本身？把 [`skills/zora-install/SKILL.md`](./skills/zora-install/SKILL.md) 交给 AI，说「按这个 skill 安装 Zora」。它不需要源码，纯拉取远程镜像；安装时会先问是否一并安装 Zora Hub（推荐）。选择一起安装时，脚本会先部署 Hub，再自动把 Hub 地址、统一访问 Key、模型组 v1 和模型/TMDB/片源三个开关写入 Zora，并把 update.sh 保存到安装目录。
+要安装 Zora 本身？把 `skills/zora-install/SKILL.md` 交给 AI，说「按这个 skill 安装 Zora」。它不需要源码，纯拉取远程镜像；安装时会先问是否一并安装 Zora Hub（推荐）。选择一起安装时，脚本会先部署 Hub，再自动把 Hub 地址、统一访问 Key、模型组 v1 和模型/TMDB/片源三个开关写入 Zora，并把 update.sh 保存到安装目录。
+
+#### 想让 AI 直接替你部署？把这段发给它
+
+> 你要部署 Zora（自托管私人影院）。请先完整读取这个 Skill：`skills/zora-install/SKILL.md`，然后直接帮我部署，别让我抄命令。
+>
+> **先确认（没有答案别开始）**：部署到哪台机器？我该怎么登录/操作它（本机终端，还是 SSH host / 端口 / 用户名 / 登录方式）？
+> **带默认的偏好（请先给推荐，再等我确认）**：要不要一起安装 Zora Hub？（推荐：一起装）；部署目录和端口（探测后给我编号选项）；网盘、AI 模型、通知这些可选配置现在做还是以后做（都可以跳过）。
+> **然后**：优先按 Skill 里的 `install.sh` 一键流程执行并做完全部验证；失败就按 Skill 的故障表继续排查，不要虚报成功。
+> **最后请原样告诉我**：Zora 地址、访问密码；安装记录文件的完整路径；有没有安装 Hub、是否已自动接入；以后怎么更新（Zora 页面检查更新，updater / Hub 用 update.sh）。如果没选 Hub，也要告诉我以后可以运行 update.sh 补装并自动接入。
+
 
 ### 脚本一键安装（第二种方式）
 
@@ -73,7 +83,11 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 
 ### 更新脚本（update.sh）
 
-安装脚本会把 [`skills/zora-install/update.sh`](./skills/zora-install/update.sh) 下载到 `$INSTALL_DIR/update.sh`。不带参数会更新 **updater** 和已安装的 **Zora Hub**（拉镜像、更新前备份 Hub SQLite、重建容器并等健康检查）；也可只更新一个：`bash update.sh updater` 或 `bash update.sh hub`。**Zora Web 不用此脚本**：在 Zora「设置 → 软件更新」点「检查更新 → 立即更新」即可。详细的服务更新方式与手动升级命令见 [UPGRADE.md](./UPGRADE.md)。
+安装脚本会把 `skills/zora-install/update.sh` 下载到 `$INSTALL_DIR/update.sh`；同时保存安装记录 `ZORA-INSTALL-GUIDE.txt`、更新记录 `ZORA-UPDATE-LOG.txt` 和本说明的本地副本 `UPGRADE.md`。每次结束都会打印这些文件的完整路径。
+
+不带参数启动时，脚本会先检测 Hub 是否已安装：已装就更新 **updater** 和 **Zora Hub**（拉镜像、更新前备份 Hub SQLite、重建容器并等健康检查）；**没装会问你要不要现在补装 Zora Hub**（推荐，装好会自动写入 Zora 聚合网关配置并重启 Web），也可直接 `bash update.sh install-hub`。只更新一个可加参数 `updater` 或 `hub`。**Zora Web 不用此脚本**：在 Zora「设置 → 软件更新」点「检查更新 → 立即更新」即可。详细步骤见 [UPGRADE.md](./UPGRADE.md)。
+
+> **一键安装时没选 Hub？** 完全没问题。以后在安装目录运行 `bash update.sh`（或 `bash update.sh install-hub`），它检测到未安装 Hub 后会给出补装选项；完成后会把 Hub 地址、统一访问 Key 和管理员密码写回安装记录文件，并把文件位置打印出来。
 
 ## 按 CPU 架构分别发布的镜像
 

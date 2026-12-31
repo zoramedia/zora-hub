@@ -1,60 +1,76 @@
-# Zora 服务更新与手动升级
+# Zora 更新、补装 Hub 与手动升级
 
-> 适用：通过 `install.sh` 安装的 Zora（Zora Web + updater）+ 可选 Zora Hub。
-> Zora Hub 仓库、官网 wiki 和 zora-pay 的公开 skill 使用同一份更新说明。
+> 第一次看这篇？先看「一分钟看懂」。目录里已有更新脚本的，直接运行 `bash ./update.sh` 就行。
 
-## 先记住：哪个服务怎么更新
+## 一分钟看懂
 
-| 服务 | 推荐更新方式 | 是否用 update.sh |
-| --- | --- | --- |
-| Zora Web | Zora 后台 →「设置 → 安全（或安全&远程访问）→ 软件更新」→「检查更新」→「立即更新到 latest」 | **不用**。系统内自带检查更新与 updater，自动备份与失败回滚 |
-| Zora updater（更新助手） | `bash <Zora目录>/update.sh updater` | 用脚本，或按下文手动升级 |
-| Zora Hub | `bash <Zora目录>/update.sh hub` | 用脚本（默认先备份 SQLite），或按下文手动升级 |
-| 两者一起 | `bash <Zora目录>/update.sh`（不带参数） | 默认同时升级 updater 和已安装的 Hub |
+| 你想做的事 | 怎么做 |
+| --- | --- |
+| 更新 **Zora Web** | Zora 后台 →「设置 → 安全（或安全&远程访问）→ 软件更新」→「检查更新」→「立即更新到 latest」。不用终端，不用 update.sh |
+| 更新 **updater** 或 **已装的 Zora Hub** | 进入安装目录：`cd <Zora安装目录> && bash ./update.sh`。已装 Hub 时默认同时更新 updater 和 Hub |
+| 安装 Zora 时**没选 Hub**，现在想补装 | 同一个命令：`bash ./update.sh`。脚本会检测到没装 Hub，并询问「要现在安装并自动接入 Zora 吗？（推荐）[Y/n]」；也可以直接 `bash ./update.sh install-hub` |
+| 只看帮助 / 有哪些模式 | `bash ./update.sh --help` |
 
-**Zora Web 不需要 update.sh**：它的 updater 会拉对应架构的新镜像、备份数据库、只替换 web 容器，验证失败自动回滚。不要把 Zora Web 也塞进 update.sh 重复升级。
+**安装完成后，我的信息在哪？** 脚本每次结束都会打印具体文件路径；通常在这个目录（安装时自动生成）：
 
-## update.sh（安装时已自动保存）
+- `<Zora安装目录>/ZORA-INSTALL-GUIDE.txt`：**完整安装记录**，含 Zora 访问密码、Hub 管理员密码、统一访问 Key、地址、部署目录；补装 Hub 后也会追加到这里。权限 600，**不要公开分享**。
+- `<Zora安装目录>/ZORA-UPDATE-LOG.txt`：每次手动更新 / 补装 Hub 的时间与结果。
+- `<Zora安装目录>/update.sh`：更新 / 补装 Hub 脚本。
+- `<Zora安装目录>/UPGRADE.md`：本说明的本地副本。
+- 安装了 Hub 时，`<Hub安装目录>` 里还会放一份 `update.sh`、`.zora-install.env` 和 `ZORA-INSTALL-GUIDE.txt`，方便从 Hub 目录执行。
 
-`install.sh` 在安装时会顺便下载 `update.sh` 到：
+查看安装记录：`cat "<Zora安装目录>/ZORA-INSTALL-GUIDE.txt"`（里面的密码和 Key 请妥善保管）。
 
-- `<Zora安装目录>/update.sh`（主副本）
-- `<Hub安装目录>/update.sh`（如果一起装了 Hub，也放一份）
+## 补装 Zora Hub（安装时没选 Hub）
 
-安装信息写在 `<Zora安装目录>/.zora-install.env`（Hub 目录也有副本）。脚本靠它定位 updater 与 Hub；如果你的安装目录是自定义位置，直接进入该目录运行即可，或设置 `ZORA_UPDATE_STATE_FILE` 指向那份 `.zora-install.env`。
+在 Zora 安装目录直接运行：
 
 ~~~bash
 cd <Zora安装目录>
-bash ./update.sh            # updater + 已安装的 Zora Hub
-bash ./update.sh updater    # 只更新 updater 镜像并重建 updater 容器
-bash ./update.sh hub        # 只更新 Hub（会先备份 SQLite，再拉镜像、重建、等 /health）
-bash ./update.sh --help
+bash ./update.sh
 ~~~
 
-行为：
+脚本开场会先**检测 Hub 是否已经安装**：
 
-- 更新镜像会按「Docker Hub 直连 + 多个镜像加速源」重试，拉取后重新 tag 回 `.env` 里的原镜像名。
-- 更新 Hub 前执行 `docker compose exec -T app tar ... /app/data`，备份到 `<Hub目录>/backups/zorahub-data-<时间>.tgz`；备份失败默认中止。确认可跳过才设 `ZORA_SKIP_BACKUP=1`。
+- 已经安装：显示 `已检测到 Zora Hub：<目录>`，然后正常更新 updater + Hub（相当于不带参数的全部更新）。
+- 没有安装：提示 `未检测到 Zora Hub`，并询问是否**现在安装并自动接入 Zora**。直接回车 = 安装（推荐）；输入 `n` = 只更新 updater。非交互环境可设 `ZORA_YES=1` 自动同意，或显式执行 `bash ./update.sh install-hub`。
+
+补装流程和你最初一键安装一样省事：先确认部署目录和端口（默认 `../zora-hub` / `26791`，管理员 admin，密码可自动生成），然后拉 Hub 镜像、启动并验证健康检查，再**自动把 Hub 地址、统一访问 Key、模型组 v1 和模型/TMDB/片源三个开关写入 Zora**，并重启 Zora Web 让配置立刻生效。
+
+安装结束会在终端打印 Hub 管理后台地址、管理员用户名 / 密码、统一访问 Key，并把完整信息写进 `ZORA-INSTALL-GUIDE.txt`（同时复制一份到 Hub 目录）；最后打印文件位置。
+
+补装不覆盖已有 Hub：如果目标目录已有 `docker-compose.yml` 或 `.env`，脚本会停止。旧安装请设 `ZORA_HUB_INSTALL_DIR`（或在状态文件里已有）后用 `bash ./update.sh hub` 更新。
+
+## 平时更新
+
+~~~bash
+cd <Zora安装目录>
+bash ./update.sh            # 自动检测：已装 Hub → 更新 updater + Hub；没装 → 询问是否补装
+bash ./update.sh updater    # 只更新 updater
+bash ./update.sh hub        # 更新已装 Hub；没装时会询问是否补装
+bash ./update.sh install-hub # 直接补装 Hub 并自动接入 Zora
+~~~
+
+- 更新镜像会按「Docker Hub 直连 + 多个镜像加速源」重试，成功后打回 `.env` 里的原镜像名。
+- 更新 Hub 前会把 `/app/data` 备份到 `<Hub目录>/backups/zorahub-data-<时间>.tgz`；备份失败默认中止。确认可跳过才设 `ZORA_SKIP_BACKUP=1`。
 - 可设 `ZORA_MIRRORS="..."` 自定义镜像源（空格分隔）。
-- 不执行 `docker compose down -v`，不删除任何数据卷。
-- 脚本只升级镜像和重建对应容器；Hub 的数据库迁移在容器启动时自动执行（向前兼容的 DDL）。
+- 不执行 `docker compose down -v`，不删除任何数据卷；Hub 的 SQLite 迁移在容器启动时自动执行。
 
 ## 手动升级（不用 update.sh）
 
-### 1) Zora updater
+### Zora updater
 
 ~~~bash
 cd <Zora安装目录>
 docker compose pull updater
 docker compose up -d --pull never updater
-docker compose ps updater
 ~~~
 
-如果拉不到，可把 `pengnanke/zora-media-updater:latest` 换成可用镜像源前缀，拉完再 `docker tag` 回原名。updater 本身不映射宿主机端口，不用在浏览器打开。
+updater 不映射宿主机端口，不用在浏览器打开。拉不到时，把 `pengnanke/zora-media-updater:latest` 换成可用镜像源前缀，拉完再 `docker tag` 回原名。
 
-### 2) Zora Hub
+### Zora Hub
 
-先备份 Hub 数据（SQLite + WAL/SHM 与加密密钥都在 `/app/data`）：
+先备份 Hub 数据（SQLite、WAL/SHM 与加密密钥都在 `/app/data`）：
 
 ~~~bash
 cd <Hub安装目录>
@@ -66,38 +82,31 @@ docker compose exec -T app tar -czf - -C /app/data . > "backups/zorahub-data-$(d
 
 ~~~bash
 cd <Hub安装目录>
-docker compose pull app                      # 按 .env 的 ZORA_HUB_IMAGE（amd64/arm64）
+docker compose pull app
 docker compose up -d --pull never app
 docker compose ps app
-curl -fsS http://127.0.0.1:26791/health       # 你的 HUB_PORT；期望 {"status":"ok","service":"zora-hub"}
+curl -fsS http://127.0.0.1:26791/health
 ~~~
 
-镜像拉不动时，用 `.env` 中的 `ZORA_HUB_IMAGE` 对照架构：amd64 = `pengnanke/zora-hub:latest`，arm64 = `pengnanke/zora-hub-arm:latest`；可换镜像源前缀拉取后 `docker tag` 回原名，再 `docker compose up -d --pull never app`。
+后端端口以 `.env` 的 `HUB_PORT` 为准；健康检查期望返回 `{"status":"ok","service":"zora-hub"}`。
+镜像拉不动时对照架构：amd64 = `pengnanke/zora-hub:latest`，arm64 = `pengnanke/zora-hub-arm:latest`；可换镜像源前缀拉取后 `docker tag` 回原名。
 
-### 3) Zora Web（不建议手动）
+### Zora Web（不建议手动）
 
-首选上面的页面一键更新。若页面无法更新，按 Zora 的 `skills/zora-install/SKILL.md` 的「升级已有安装 → 手动升级」：备份 Postgres 后拉取当前架构的 `ZORA_WEB_IMAGE`，再 `docker compose up -d --pull never`，最后重新写入 updater 的 `/state/current-web-digest`。**不要**在已有实例上重复调设置密码 API，不要 `down -v`。
+优先用页面一键更新。若页面无法更新，按 `skills/zora-install/SKILL.md` 的「升级已有安装 → 手动升级」：备份 Postgres → 拉当前架构的 `ZORA_WEB_IMAGE` → `docker compose up -d --pull never` → 重写 updater 的 `/state/current-web-digest`。**不要**对已有实例重复调用设置密码 API，也不要 `down -v`。
 
 ## 更新后检查
 
 ~~~bash
-# Zora
 curl -fsS http://127.0.0.1:<WEB_PORT>/api/health
-
-# Hub
 curl -fsS http://127.0.0.1:<HUB_PORT>/health
 curl -fsS -H "Authorization: Bearer <统一访问Key>" http://127.0.0.1:<HUB_PORT>/hub-info.json
 ~~~
 
-`/hub-info.json` 会返回 Hub 当前可用模型组（`groups`）、模型 / TMDB 源 / 片源的启用计数，Zora 用它决定空 Hub 时自动回退本机配置。
+`/hub-info.json` 返回 Hub 可用模型组（`groups`）、模型 / TMDB 源 / 片源启用计数；Zora 用它决定空 Hub 时自动回退本机配置。
 
 ## 一键安装后的自动配置（参考）
 
-选择一起安装 Hub 时，`install.sh` 会先部署 Hub，再部署 Zora；Zora 的 `.env` 写入：
+选择一起安装 Hub 时，`install.sh` 会先部署 Hub，再部署 Zora；Zora 的 `.env` 写入 `ZORA_HUB_BASE_URL`、`ZORA_HUB_ACCESS_KEY`、`ZORA_HUB_MODEL_GROUP=v1` 与三个 `ZORA_HUB_USE_* =1` 开关。
 
-- `ZORA_HUB_BASE_URL=http://<局域网IP>:<HUB_PORT>`
-- `ZORA_HUB_ACCESS_KEY=zh_...`（安装时生成，同时写入 Hub `HUB_ACCESS_KEY`）
-- `ZORA_HUB_MODEL_GROUP=v1`
-- `ZORA_HUB_USE_MODELS=1`、`ZORA_HUB_USE_SOURCES=1`、`ZORA_HUB_USE_TMDB=1`
-
-所以装完打开 Zora 就是 MVP：4 个默认片源已启用、TMDB 和模型有本机/默认回退；不需要再进「聚合网关」手填。页面里的三个开关仍可手动改；Zora 的模型/TMDB 在 Hub 没配置或请求失败时自动用自己的配置，片源 = 本机配置 + Hub 配置合并使用。
+装完打开 Zora 就是 MVP：4 个默认片源已启用，TMDB 和模型有本机/默认回退；不用再进「聚合网关」手填。页面里的三个开关仍可手动改；模型/TMDB 在 Hub 没配置或请求失败时用自己的配置，片源 = 本机配置 + Hub 配置合并使用。

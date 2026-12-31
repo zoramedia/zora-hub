@@ -43,6 +43,8 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 Zora 一键安装脚本（远程镜像版）
 用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
 会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐）。选择一起安装时会先部署 Hub，再把地址、统一访问 Key 和开关自动写入 Zora（开箱即用 MVP）。
+没选 Hub 也完全可以：以后运行安装目录里的 update.sh，它会检测未安装并提供补装 Hub 的选项。
+安装结束会打印完整安装记录和更新说明的文件位置。
 安装后也可以自行二次开发 Zora Hub（尤其片源适配）：https://github.com/zoramedia/zora-hub
 无交互时可用 ZORA_INSTALL_HUB=1|0、ZORA_INSTALL_DIR、ZORA_WEB_PORT、ZORA_ACCESS_PASSWORD 等环境变量。
 HELP
@@ -50,6 +52,7 @@ HELP
 fi
 
 UPDATE_SCRIPT_URL="${ZORA_UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/update.sh}"
+UPGRADE_DOC_URL="${ZORA_UPGRADE_DOC_URL:-https://raw.githubusercontent.com/zoramedia/zora-hub/main/UPGRADE.md}"
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t zora-install.XXXXXX)"
 cleanup_tmp() { [ -n "${TMP_DIR:-}" ] && rm -rf "$TMP_DIR"; }
 trap cleanup_tmp EXIT
@@ -626,6 +629,7 @@ else
 fi
 "${DOCKER[@]}" compose ps -a
 ok "Zora 安装并验证通过"
+if [ "$INSTALL_HUB" != "1" ]; then info "未安装 Zora Hub：以后运行 bash $INSTALL_DIR/update.sh 可以补装并自动接入 Zora。"; fi
 
 
 
@@ -637,6 +641,8 @@ cat <<EOF
 ==============================================================
 Zora 安装完成
 ==============================================================
+完整安装记录：$REPORT_FILE
+（含访问密码 / Hub Key，请妥善保管；以后随时 cat 查看）
 
 Zora 地址：http://$LAN_IP:$WEB_PORT/    （本机：http://127.0.0.1:$WEB_PORT/）
 Zora 访问密码：$ZORA_ACCESS_PASSWORD
@@ -675,7 +681,10 @@ EOF
 else
 cat <<EOF
 
-本次未安装 Zora Hub。以后接入：到 Zora「设置 → 聚合网关」填 Hub 根地址（http://<服务器IP>:<HUB_PORT>）、统一访问 Key，模型组 v1，并打开三个开关。
+本次未安装 Zora Hub——Zora 仍可独立使用。
+以后想补装：直接运行 bash "$INSTALL_DIR/update.sh"，脚本会检测到未安装 Hub 并提供「现在安装 Zora Hub」选项。
+装好后会写回本文件并自动接入 Zora（地址、统一访问 Key、模型组 v1 和三个开关都自动写入），不需要手填。
+（也可以先进 Zora →「设置 → 聚合网关」查看；或者安装独立 Hub 后填：Hub 根地址、统一访问 Key、模型组 v1。）
 EOF
 fi
 
@@ -683,8 +692,9 @@ cat <<EOF
 
 更新（Zora 不用脚本）：
   - Zora Web：Zora →「设置 → 软件更新」→「检查更新」→「立即更新到 latest」。
-  - Updater / Hub：bash "$INSTALL_DIR/update.sh"（不带参数同时更新 updater 与已安装的 Hub）。
+  - Updater / Hub：bash "$INSTALL_DIR/update.sh"（不带参数同时更新 updater 与已安装的 Hub；没装 Hub 时会提供安装选项）。
     也支持：bash "$INSTALL_DIR/update.sh" updater  或  bash "$INSTALL_DIR/update.sh" hub
+  - 完整更新说明：$INSTALL_DIR/UPGRADE.md（也可以在线看 GitHub zoramedia/zora-hub 的 UPGRADE.md）
 
 后续常用：
   cd "$INSTALL_DIR" && docker compose logs -f web
@@ -721,6 +731,15 @@ write_update_script() {
   return 1
 }
 
+write_upgrade_doc() {
+  local target="$1" self="${BASH_SOURCE[0]:-}" src=""
+  if [ -n "$self" ] && [ -f "$(dirname -- "$self")/UPGRADE.md" ]; then src="$(dirname -- "$self")/UPGRADE.md"; fi
+  if [ -n "$src" ] && [ "$src" != "$target" ] && cp "$src" "$target"; then return 0; fi
+  if have curl && curl -fsSL --max-time 40 "$UPGRADE_DOC_URL" -o "$target"; then return 0; fi
+  rm -f "$target" 2>/dev/null || true
+  return 1
+}
+
 if write_update_script "$INSTALL_DIR/update.sh"; then
   ok "更新脚本已保存：$INSTALL_DIR/update.sh"
   if [ "$INSTALL_HUB" = "1" ]; then cp "$INSTALL_DIR/update.sh" "$HUB_INSTALL_DIR/update.sh" 2>/dev/null || true; fi
@@ -728,8 +747,14 @@ if write_update_script "$INSTALL_DIR/update.sh"; then
 else
   warn "update.sh 下载失败；稍后可重新执行安装脚本，或从 $UPDATE_SCRIPT_URL 下载到 $INSTALL_DIR/update.sh。"
 fi
+if write_upgrade_doc "$INSTALL_DIR/UPGRADE.md"; then
+  ok "更新说明已保存：$INSTALL_DIR/UPGRADE.md"
+else
+  warn "更新说明下载失败；可在 GitHub 查看 zoramedia/zora-hub 的 UPGRADE.md。"
+fi
 
 
 printf '\n%s✅ Zora 已安装成功%s\n' "$C_GREEN" "$C_RESET"
 cat "$REPORT_FILE"
-printf '\n%s完整安装信息和聚合网关配置已保存到：%s%s\n' "$C_BOLD" "$REPORT_FILE" "$C_RESET"
+printf '\n%s完整安装记录：%s%s\n' "$C_BOLD" "$REPORT_FILE" "$C_RESET"
+printf '%s查看命令：cat "%s"%s\n' "$C_BOLD" "$REPORT_FILE" "$C_RESET"
