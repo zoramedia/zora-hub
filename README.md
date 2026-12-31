@@ -102,6 +102,8 @@ bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/
 
 更新助手仍是 `pengnanke/zora-media-updater:latest`（amd64 + arm64）。一键脚本会按 `uname -m` 把对应镜像写入 `ZORA_HUB_IMAGE`（以及 Zora 侧的 `ZORA_WEB_IMAGE` / `ZORA_WEB_IMAGE_REPO`）。单独安装 Hub 时，compose 中保留 `${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}` 的变量写法，由 `.env` 按架构覆盖。
 
+更新助手的发布流程独立于 web：zora 仓库的 `.github/workflows/build-zora-updater.yml` 在 `updater/` 有改动时用 QEMU 构建 amd64 + arm64 多架构的 `pengnanke/zora-media-updater:latest`（Actions 手动运行，或推 `updater-YYYYMMDD` tag）；推新 latest 前同样会先备份旧 latest 为日期 tag。
+
 Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建，工作流是 `.github/workflows/build-zora-hub.yml`。每次构建前会清理无关 SDK、Docker 垃圾并删除旧的已完成运行；不使用持久 Actions 缓存。可以在 Actions 页面手动运行，或推送 `build-YYYYMMDD` 形式的 tag 触发。触发后工作流会先拉取当前的 `latest`，给它打日期备份 tag 并推送（同名已存在则顺延 `-2`、`-3`，不覆盖其他镜像），然后再构建新镜像、以 `IMAGE_TAG=latest` 只推送 `latest`。推 `build-YYYYMMDD` tag 触发时，日期部分就是旧 `latest` 的备份 tag；在 Actions 页面手动运行时可填 `backup_tag` 指定旧的备份日期 tag，留空则自动按旧镜像构建日期（Asia/Shanghai）生成；`source_ref` 选择要构建的代码。不再在 amd64 主机上用 QEMU 编译 ARM 镜像。
 ## 接入 Zora
 

@@ -59,6 +59,7 @@ export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 
 - 本文后面出现的 `$ZORA_WEB_IMAGE`、`$ZORA_WEB_IMAGE_REPO`、`$ZORA_HUB_IMAGE` 都是这里按 CPU 架构选出来的值；amd64 和 arm64 的仓库不能混用。
 - 更新助手 `pengnanke/zora-media-updater:latest` 仍是多架构镜像；`ZORA_WEB_IMAGE_REPO` 会交给 updater 选择同一个架构的 Web 仓库。
+  - 更新助手由 zora 仓库的 `.github/workflows/build-zora-updater.yml` 单独构建（改动 `updater/` 后 Actions 手动运行，或推 `updater-YYYYMMDD` tag，不跟 `build-*` 的 web 发布）；一键安装 / update.sh 用的是同一个多架构 tag，无需按架构改 `ZORA_UPDATER_IMAGE`。
 
 ## 给 AI 的执行须知（先读这）
 

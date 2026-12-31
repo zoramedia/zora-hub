@@ -67,6 +67,7 @@ docker compose up -d --pull never updater
 ~~~
 
 updater 不映射宿主机端口，不用在浏览器打开。拉不到时，把 `pengnanke/zora-media-updater:latest` 换成可用镜像源前缀，拉完再 `docker tag` 回原名。
+更新助手镜像是多架构（amd64 + arm64），由 zora 仓库 `.github/workflows/build-zora-updater.yml` 单独构建：Actions 手动运行或推 `updater-YYYYMMDD` tag；不跟随 `build-*` 的 web 构建。一键安装 / update.sh 继续使用同一个 `pengnanke/zora-media-updater:latest`，不需要按架构改脚本。
 
 ### Zora Hub
 
