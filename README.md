@@ -13,7 +13,7 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 | 能力 | Zora 中填写 | 说明 |
 | --- | --- | --- |
 | 模型网关 | `http://<hub>:26791/v1`，Model ID 填 `auto` | 每个路由组一个 OpenAI Chat Completions 兼容地址，组内模型按顺序故障转移 |
-| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / TPB (Apibay) / 海搜 / TG 频道 / 观影 / 不太灵 / RE0 / 癫影 聚合成一个 Zora Connector v1 连接器 |
+| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / TPB (Apibay) / Sukebei / U3C3 / 海搜 / TG 频道 / 观影 / 不太灵 / RE0 / 癫影 聚合成一个 Zora Connector v1 连接器 |
 | TMDB API 代理 | `http://<hub>:26791/3` | 按顺序尝试多个 TMDB 源，支持 API Key / Bearer / 无认证 |
 | TMDB 图片代理 | `http://<hub>:26791/img/t/p` | 匿名访问，默认直接回源官方 `image.tmdb.org/t/p`；显式 `image_base_url` 可覆盖，带 24 小时缓存头 |
 | 外部库 Webhook 总线 | `http://<hub>:26791/webhook/library-landed` | 一次回调分发给所有启用的 Emby / Jellyfin / Plex / 自定义 Webhook |
@@ -127,16 +127,18 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 
 - **模型池**：统一维护所有上游模型。常用厂商有预设（自动填 Base URL、协议、默认模型）；支持 OpenAI 兼容与 Anthropic 原生协议，超时默认 30 秒，可加额外请求头。
 - **路由组**：每个组暴露 `{hub}/<slug>`（默认 `v1`、`v2`）。在组详情里把模型加入故障转移链，拖拽排序后点**保存顺序**；只尝试已启用的组和模型。
- - **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet）、TPB (Apibay)（magnet）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
- - **默认片源**：数据库首次初始化（或旧库升级后首次启动）会内置启用两个免账号片源：**TPB (Apibay)**（`https://apibay.org`，magnet）与**纸鸢磁力**（`https://magnet.kiteyuan.info/api/v1`，magnet，默认 4 个引擎）。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
- - **TPB (Apibay)**：直接请求 `https://apibay.org/q.php?q=<关键词>&cat=0`（无鉴权、无分页），过滤 `id=0` 的无结果哨兵，把 `size/seeders/leechers/added` 转成数字，磁力链用 `info_hash + 标题` 本地拼装。**只支持英文 / 罗马音关键词**：纯中文关键词不请求上游并返回 `unsupported_context`；中英混合查询会与 `q=%` 的默认列表比对，命中兜底列表时按 0 条处理。上游有频率限制，不要高频调用。
+ - **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet）、TPB (Apibay)（magnet）、Sukebei（magnet，成人内容）、U3C3（magnet）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
+ - **默认片源**：数据库首次初始化（或旧库升级后首次启动）会内置启用四个免账号片源：**TPB (Apibay)**（`https://apibay.org`，magnet）、**纸鸢磁力**（`https://magnet.kiteyuan.info/api/v1`，magnet，默认 4 个引擎）、**Sukebei**（`https://sukebei.nyaa.si`，magnet，成人内容）与 **U3C3**（`https://u3c3.com`，magnet）。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
+ - **TPB (Apibay)**：直接请求 `https://apibay.org/q.php?q=<关键词>&cat=0`（无鉴权、无分页），过滤 `id=0` 的无结果哨兵，把 `size/seeders/leechers/added` 转成数字，磁力链用 `info_hash + 标题` 本地拼装。**只支持英文 / 罗马音关键词**：中文关键词会先用 Zora 传来的 `mediaContext.tmdbId` 调 TMDB `/{movie|tv}/{id}?language=en-US` 取英文标题（电影取 `title`，剧集 / 动画取 `name`）再搜索，结果缓存 24 小时；没有 tmdbId 或 TMDB 取不到时返回 `unsupported_context`。中英混合查询会与 `q=%` 的默认列表比对，命中兜底列表时按 0 条处理。上游有频率限制，不要高频调用。
+- **Sukebei**：直接抓取 `https://sukebei.nyaa.si/?f=0&c=0_0&q=<关键词>&p=1` 的 HTML 结果表（Nyaa 同款结构），取行内 magnet 链接、大小、日期、seeders / leechers；浏览器 UA，20 秒超时，失败重试 1 次，首页 GET `/` 5 秒超时做健康检测。该源为成人内容（adult），请自行判断并遵守所在地法律法规。
+- **U3C3**：每次搜索先从首页取动态 token（`function search21()` 后 600 字符内最后一个 `var xxx = "…"`，取不到时用 fallback `jqimbiux`），再请求 `?search2=<token>&search=<关键词>`；每个镜像最多 2 次（第二次会重新取 token），失败自动轮换 `u3c3.com` → `www.u3c3.com` → `u3c3.com.atlaq.com`。结果按 infohash 去重、过滤 `2099` / `999GB` 广告并按标题相关性过滤；首页健康检测 5 秒超时。
 - **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口`），TG 源里的「代理」下拉选择一个。
 - **观影（直接对接）**：站点地址 + 观影账号密码；自带 PoW 自动计算与自动登录。站点要求点选验证码时，在浏览器登录后把 Cookie 粘贴到该来源的「观影 Cookie」字段。
 - **不太灵（直接对接）**：站点地址 + access_token（VIP Token）；调用 getVideoList / getVideoDetail。遇到 GoEdge WAF 滑块时需要浏览器通道（报错提示）。
 - **RE0（直接对接）**：站点地址 + OAuth client_id / 应用 Secret / access_token / refresh_token；access_token 过期会用 refresh_token 自动刷新并写回加密凭据。**RE0 需要代理时在「设置 → 片源代理」里配置并在 RE0 的「代理」下拉里选**。
 - **癫影（直接对接）**：站点地址 + 邮箱密码（或浏览器登录后的 Cookie）；请求带 browser proof + ECDSA P-256 签名，解锁/请求 /unlock 会消耗积分（勾「自动解锁」才会对未解锁条目调用）。
 以上四个都要求 mediaContext.tmdbId（观影 / RE0 / 癫影；不太灵可不带）。
-- **TMDB 源**：按列表顺序依次尝试；填 Base URL（只填域名会自动补 `/3`）、图片地址、认证方式与密钥，可「检测」。
+- **TMDB 源**：按列表顺序依次尝试；填 Base URL（只填域名会自动补 `/3`）、图片地址、认证方式与密钥，可「检测」。首次初始化（或升级后首次启动）且还没有任何 TMDB 源时，会添加一个默认无认证源 `https://www.zoramedia.top/3`（Zora 官方默认 TMDB 镜像，Hub 自动带 `x-zora-token`）；已有 TMDB 源时不会改动。它同时用于 Apibay 的中文转英文片名。
 - **外部库 Webhooks**：Emby / Jellyfin / Plex 填服务根地址，自定义 Webhook 填目标 URL；同类可添加多个。地址不要带查询参数。
 - **调用日志**：记录 `chat` / `tmdb` / `source.search` / `source.subtitles` / `webhook`，后台显示最近 150 条。
 
@@ -199,12 +201,12 @@ src/
 ## 已知限制
 
 - 单管理员：无多用户、权限或改密界面；`HUB_ADMIN_PASSWORD` 只在首次初始化时生效。
- - 后台片源表单目前提供 PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、海搜、TG 频道、观影、不太灵、RE0、癫影；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
+ - 后台片源表单目前提供 PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、Sukebei、U3C3、海搜、TG 频道、观影、不太灵、RE0、癫影；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
 - 片源的 `timeout_ms` / `max_results` 新建后固定为 20000 / 100，后台表单暂不提供修改。
 - Anthropic 兼容层只覆盖文本与工具调用，多模态内容块、`response_format` 等不转发，`max_tokens` 默认 8192。
 - 流式故障转移只在首个事件前可切换。
 - 模型厂商预设是静态列表，模型 ID 可能过期，可在编辑页手动改；调用日志无自动清理。
- - 海搜每日额度标记、纸鸢 token / 规则缓存与 TPB (Apibay) 默认列表对比缓存保存在进程内存，重启后清空。
+ - 海搜每日额度标记、纸鸢 token / 规则缓存、TPB (Apibay) 默认列表对比与 TMDB 英文片名缓存、U3C3 健康镜像记录保存在进程内存，重启后清空。
 
 ## 开源许可证与二次开发
 

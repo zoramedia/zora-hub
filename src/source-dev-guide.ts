@@ -15,7 +15,7 @@ export const sourceDevGuideHtml = `
 </div>
 <div class="card" style="margin-bottom:18px">
   <h2>2. 方式 A：在 Hub 增加内置片源类型</h2>
-  <p class="note">目前 Hub 的片源类型有：PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、海搜、TG 频道、观影、不太灵、RE0、癫影（后四者是 Hub 直接对接的站点适配，不经过 115-Station）。新增一个自定义来源，按下面几个扩展点改代码即可。</p>
+  <p class="note">目前 Hub 的片源类型有：PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、Sukebei、U3C3、海搜、TG 频道、观影、不太灵、RE0、癫影（后四者是 Hub 直接对接的站点适配，不经过 115-Station）。新增一个自定义来源，按下面几个扩展点改代码即可。</p>
   <ol class="note" style="line-height:1.9">
     <li>在 <code>src/sources.ts</code> 的 <code>SourceType</code> 增加类型名，并补上 <code>TYPE_CAPS</code> 的通道能力。若需要新通道，同时更新 Hub 的 <code>CHANNELS</code> 与 Zora 的 <code>CONNECTOR_CHANNELS</code>。</li>
     <li>在 <code>src/server.ts</code> 的 <code>HUB_SOURCE_TYPES / HUB_SOURCE_LABELS</code> 注册类型；在来源新建/编辑处理中收集该类型的地址和密钥，并加密保存到 <code>hub_sources.credentials_enc</code>。</li>

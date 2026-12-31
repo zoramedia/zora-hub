@@ -6,15 +6,21 @@ import { join } from "node:path";
 
 const dataDir = mkdtempSync(join(tmpdir(), "zora-hub-apibay-test-"));
 process.env.HUB_DATA_DIR = dataDir;
+process.env.HUB_ADMIN_PASSWORD = "apibay-test-password";
+process.env.CONFIG_ENCRYPTION_KEY = "apibay-test-key";
 
 const { apibaySupportsKeyword, sourceSearch } = await import("../dist/sources.js");
 const { encryptJson } = await import("../dist/crypto.js");
-const { sqlite } = await import("../dist/db.js");
+const { initDb, query, sqlite } = await import("../dist/db.js");
+await initDb();
+await query("DELETE FROM hub_tmdb_sources");
+await query("INSERT INTO hub_tmdb_sources (name, base_url, credential_type, enabled, timeout_ms, sort_order) VALUES ('TMDB test', 'https://tmdb.test/3', 'none', 1, 5000, 0)");
 
 after(() => { sqlite.close(); rmSync(dataDir, { recursive: true, force: true }); });
 
 const HASH_A = "EE34425D5595F37297BC8C94DAB3184C02D43DAF";
 const HASH_B = "0123456789abcdef0123456789abcdef01234567";
+const HASH_C = "1111111111111111111111111111111111111111";
 const SENTINEL = { id: "0", name: "No results returned", info_hash: "0000000000000000000000000000000000000000", leechers: "0", seeders: "0", size: "0", added: "0" };
 
 function source(overrides = {}) {
@@ -142,4 +148,81 @@ test("Apibay 429 is mapped to rate_limited", async () => {
   });
   assert.equal(reply.status, "fault");
   assert.equal(reply.reason, "rate_limited");
+});
+
+test("Chinese movie keyword uses TMDB en-US title for Apibay and caches the lookup", async () => {
+  const calls = [];
+  const handler = async (url, init) => {
+    const value = String(url);
+    calls.push({ url: value, init });
+    if (value.startsWith("https://tmdb.test/3/movie/872585")) {
+      return jsonResponse({ id: 872585, title: "Oppenheimer", original_title: "Oppenheimer" });
+    }
+    if (value.startsWith("https://apibay.org/q.php")) {
+      assert.equal(new URL(value).searchParams.get("q"), "Oppenheimer");
+      return jsonResponse([{ id: "1", name: "Oppenheimer 2023 1080p", info_hash: HASH_C, seeders: "10", leechers: "2", size: "100", added: "1700000000" }]);
+    }
+    throw new Error("unexpected fetch " + value);
+  };
+
+  const first = await withFetch(handler, async () => await sourceSearch(source({ id: 301 }), {
+    keyword: "奥本海默", mediaContext: { tmdbId: 872585, mediaType: "movie", year: 2023 }, channels: ["magnet"],
+  }));
+  assert.equal(first.status, "ok");
+  assert.equal(first.results.length, 1);
+  assert.equal(first.results[0].title, "Oppenheimer 2023 1080p");
+  assert.equal(first.results[0].infoHash, HASH_C);
+  const tmdbCall = calls.find((call) => call.url.includes("tmdb.test"));
+  assert.ok(tmdbCall);
+  const tmdbUrl = new URL(tmdbCall.url);
+  assert.equal(tmdbUrl.pathname, "/3/movie/872585");
+  assert.equal(tmdbUrl.searchParams.get("language"), "en-US");
+  const apibayCall = calls.find((call) => call.url.includes("apibay.org"));
+  assert.ok(apibayCall);
+  assert.equal(new URL(apibayCall.url).searchParams.get("q"), "Oppenheimer");
+  assert.equal(new URL(apibayCall.url).searchParams.get("cat"), "0");
+  assert.equal(calls.length, 2);
+
+  const second = await withFetch(handler, async () => await sourceSearch(source({ id: 302 }), {
+    keyword: "奥本海默", mediaContext: { tmdbId: 872585, mediaType: "movie" },
+  }));
+  assert.equal(second.status, "ok");
+  assert.equal(calls.length, 3, "TMDB response is cached; only the Apibay request is repeated");
+  assert.equal(calls.filter((call) => call.url.includes("tmdb.test")).length, 1);
+});
+
+test("TV/anime mediaType reads TMDB tv name before searching Apibay", async () => {
+  const urls = [];
+  const reply = await withFetch(async (url) => {
+    const value = String(url);
+    urls.push(value);
+    if (value.startsWith("https://tmdb.test/3/tv/1396")) return jsonResponse({ id: 1396, name: "Breaking Bad", original_name: "Breaking Bad" });
+    if (value.startsWith("https://apibay.org/q.php")) {
+      assert.equal(new URL(value).searchParams.get("q"), "Breaking Bad");
+      return jsonResponse([{ id: "2", name: "Breaking Bad S01", info_hash: HASH_C, seeders: "5", leechers: "1", size: "10", added: "0" }]);
+    }
+    throw new Error("unexpected fetch " + value);
+  }, async () => await sourceSearch(source({ id: 303 }), {
+    keyword: "绝命毒师", mediaContext: { tmdbId: 1396, mediaType: "anime" },
+  }));
+  assert.equal(reply.status, "ok");
+  assert.equal(reply.results.length, 1);
+  const tmdbUrl = new URL(urls.find((url) => url.includes("tmdb.test")));
+  assert.equal(tmdbUrl.pathname, "/3/tv/1396");
+  assert.equal(tmdbUrl.searchParams.get("language"), "en-US");
+});
+
+test("Chinese Apibay keyword stays unsupported_context when TMDB cannot translate", async () => {
+  let calls = 0;
+  const reply = await withFetch(async (url) => {
+    calls += 1;
+    if (String(url).includes("tmdb.test")) return new Response("nope", { status: 500 });
+    throw new Error("Apibay must not be called without an ASCII title");
+  }, async () => await sourceSearch(source({ id: 304 }), {
+    keyword: "沙丘", mediaContext: { tmdbId: 438631, mediaType: "movie" },
+  }));
+  assert.equal(calls, 1);
+  assert.equal(reply.status, "degraded");
+  assert.equal(reply.reason, "unsupported_context");
+  assert.deepEqual(reply.results, []);
 });

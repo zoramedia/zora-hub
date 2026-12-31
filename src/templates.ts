@@ -196,16 +196,16 @@ export function groupDetailPage(group: { id: number; slug: string; name: string;
 }
 
 export function sourcesPage(sources: Array<{ id: number; slug: string; name: string; type: string; base_url: string; enabled: boolean; sort_order: number; last_status: string | null; last_error: string | null; last_latency_ms: number | null; max_results: number; credentials_enc?: string | null; last_checked_at: string | null }>, csrf: string, publicBase: string): string {
-  const typeLabel: Record<string, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
+  const typeLabel: Record<string, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", sukebei: "Sukebei", u3c3: "U3C3", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
   const rows = sources.map((s) => `<li draggable="true" data-id="${s.id}"><input type="hidden" name="order" value="${s.id}"><span class="drag-handle">⠿</span><div style="flex:1;min-width:0"><strong>${escapeHtml(s.name)}</strong> <span class="pill">${escapeHtml(typeLabel[s.type] || s.type)}</span><div class="meta" style="word-break:break-all">${escapeHtml(s.base_url)}</div><div class="meta">${s.last_error ? escapeHtml(s.last_error) : s.last_checked_at ? "最近检测 " + escapeHtml(new Date(s.last_checked_at).toLocaleString("zh-CN")) : "未检测"}</div></div><span class="pill ${s.last_status === "ok" ? "ok" : s.last_status === "failed" ? "bad" : ""}">${escapeHtml(s.last_status || "未检测")}</span><span class="pill ${s.enabled ? "ok" : "bad"}">${s.enabled ? "启用" : "停用"}</span><div class="actions"><button class="btn sm" type="submit" formaction="/admin/sources/${s.id}/test" formmethod="post">检测</button><a class="btn sm ghost" href="/admin/sources/${s.id}">编辑</a><button class="btn sm danger" type="submit" formaction="/admin/sources/${s.id}/delete" formmethod="post" onclick="return confirm('删除这个片源？')">删除</button></div></li>`).join("");
-  return `<div class="card" style="margin-bottom:18px"><div class="split"><div><h2 style="margin:0">片源</h2><p class="note">聚合 PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、海搜与 TG 频道；对外只暴露一个符合 Zora 协议的连接器。</p></div><span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="/admin/sources/guide">片源开发规范</a><a class="btn primary" href="/admin/sources/new">添加片源</a></span></div>${copyRow("连接器地址", `${publicBase}/connector`, "sources-url")}<p class="note">在 Zora「设置 → 片源 → 添加来源 → 连接服务」中填写这个地址，并使用统一访问 Key。</p><p class="note">说明：现有片源类型可能无法覆盖所有来源；可以自行修改代码，按照 Zora 片源开发规范开发自定义的片源类型。</p></div>
+  return `<div class="card" style="margin-bottom:18px"><div class="split"><div><h2 style="margin:0">片源</h2><p class="note">聚合 PanSou、Prowlarr、纸鸢磁力、TPB (Apibay)、Sukebei、U3C3、海搜与 TG 频道；对外只暴露一个符合 Zora 协议的连接器。</p></div><span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="/admin/sources/guide">片源开发规范</a><a class="btn primary" href="/admin/sources/new">添加片源</a></span></div>${copyRow("连接器地址", `${publicBase}/connector`, "sources-url")}<p class="note">在 Zora「设置 → 片源 → 添加来源 → 连接服务」中填写这个地址，并使用统一访问 Key。</p><p class="note">说明：现有片源类型可能无法覆盖所有来源；可以自行修改代码，按照 Zora 片源开发规范开发自定义的片源类型。</p></div>
   <div class="card"><form method="post" action="/admin/sources/order" data-auto-order>${csrfInput(csrf)}${rows ? `<ul class="sortable" data-sortable>${rows}</ul><button class="btn sm" type="submit" style="margin-top:12px">保存顺序</button>` : '<p class="note">还没有片源。添加 PanSou、Prowlarr 或纸鸢磁力后，Zora 就可以通过 Hub 搜索。</p>'}</form></div>`;
 }
 
 export function sourceFormPage(source: { id?: number; name?: string; type?: string; base_url?: string; enabled?: boolean; pansou_mode?: string; has_pansou_account?: boolean; has_pansou_token?: boolean; has_api_key?: boolean; max_engines?: number; tg_channels?: string; tg_proxy?: string; proxy?: string; gy_username?: string; has_gy_password?: boolean; has_gy_cookie?: boolean; has_mukaku_token?: boolean; re0_client_id?: string; has_re0_secret?: boolean; has_re0_access?: boolean; has_re0_refresh?: boolean; auto_unlock?: boolean; dian_email?: string; has_dian_password?: boolean; has_dian_cookie?: boolean } | null, csrf: string, proxies: Array<{ name: string; url: string }> = []): string {
   const isNew = !source?.id;
   const action = isNew ? "/admin/sources" : `/admin/sources/${source!.id}`;
-  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "apibay", "haisou", "tg", "gy", "mukaku", "re0", "dian"].includes(source.type) ? source.type : "pansou";
+  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "apibay", "sukebei", "u3c3", "haisou", "tg", "gy", "mukaku", "re0", "dian"].includes(source.type) ? source.type : "pansou";
   const proxyOptions = proxies.map((p) => `<option value="${escapeHtml(p.url)}" ${source?.tg_proxy === p.url ? "selected" : ""}>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</option>`).join("");
   const directProxyOptions = proxies.map((p) => `<option value="${escapeHtml(p.url)}" ${source?.proxy === p.url ? "selected" : ""}>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</option>`).join("");
   const mode = source?.pansou_mode || "none";
@@ -216,6 +216,8 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <option value="prowlarr" ${type === "prowlarr" ? "selected" : ""}>Prowlarr</option>
     <option value="kiteyuan" ${type === "kiteyuan" ? "selected" : ""}>纸鸢磁力</option>
     <option value="apibay" ${type === "apibay" ? "selected" : ""}>TPB (Apibay)</option>
+    <option value="sukebei" ${type === "sukebei" ? "selected" : ""}>Sukebei</option>
+    <option value="u3c3" ${type === "u3c3" ? "selected" : ""}>U3C3</option>
     <option value="haisou" ${type === "haisou" ? "selected" : ""}>海搜</option>
     <option value="tg" ${type === "tg" ? "selected" : ""}>TG 频道</option>
     <option value="gy" ${type === "gy" ? "selected" : ""}>观影</option>
@@ -255,7 +257,17 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
 
   <fieldset data-source-fields="apibay" style="border:0;padding:0;margin:0;${type === "apibay" ? "" : ";display:none"}">
     <div class="field"><label>服务地址</label><input name="apibay_url" value="${type === "apibay" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://apibay.org"></div>
-    <p class="note">TPB (Apibay) 无需账号：直接查询 apibay.org 的 q.php 获取磁力结果。只支持英文 / 罗马音关键词；纯中文关键词不会向上游发起请求（返回 unsupported_context）。上游有频率限制，请勿高频搜索。</p>
+    <p class="note">TPB (Apibay) 无需账号：直接查询 apibay.org 的 q.php 获取磁力结果。只支持英文 / 罗马音关键词；中文关键词会先用 TMDB（language=en-US，需 mediaContext.tmdbId）取英文片名再搜，取不到时返回 unsupported_context。上游有频率限制，请勿高频搜索。</p>
+  </fieldset>
+
+  <fieldset data-source-fields="sukebei" style="border:0;padding:0;margin:0;${type === "sukebei" ? "" : ";display:none"}">
+    <div class="field"><label>服务地址</label><input name="sukebei_url" value="${type === "sukebei" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://sukebei.nyaa.si"></div>
+    <p class="note">Sukebei 无需账号：抓取 sukebei.nyaa.si 搜索结果页，只返回 magnet（链接来自页面，保留其 tracker）。该源为成人内容，请自行判断并遵守所在地法律法规。</p>
+  </fieldset>
+
+  <fieldset data-source-fields="u3c3" style="border:0;padding:0;margin:0;${type === "u3c3" ? "" : ";display:none"}">
+    <div class="field"><label>主镜像地址</label><input name="u3c3_url" value="${type === "u3c3" ? escapeHtml(source?.base_url || "") : ""}" placeholder="https://u3c3.com"></div>
+    <p class="note">U3C3 无需账号：每次搜索先从首页取动态 token（会变），主镜像不可用时自动尝试 www.u3c3.com 和 u3c3.com.atlaq.com。会按关键词与标题做相关性过滤并跳过 2099 / 999GB 广告行。</p>
   </fieldset>
 
   <fieldset data-source-fields="haisou" style="border:0;padding:0;margin:0;${type === "haisou" ? "" : ";display:none"}">
@@ -316,7 +328,7 @@ export function settingsPage(accessKey: string, publicBase: string, csrf: string
   <div class="card"><h2>对外地址</h2><p class="note">Zora 中填写 Hub Base URL 与组路径；片源连接器地址固定为 /connector。</p>${copyRow("模型组 v1", `${publicBase}/v1`, "set-v1")}${copyRow("模型组 v2", `${publicBase}/v2`, "set-v2")}${copyRow("片源连接器", `${publicBase}/connector`, "set-conn")}${copyRow("TMDB API", `${publicBase}/3`, "set-tmdb")}${copyRow("TMDB 图片", `${publicBase}/img/t/p`, "set-tmdb-img")}<p class="note">模型 Base URL 填好后，Zora 的 Model ID 固定填 <code>auto</code>。TMDB API 和模型/片源共用统一访问 Key；TMDB 图片地址匿名访问。</p></div>
   <div class="card"><h2>片源代理</h2><p class="note">TG 频道等需要代理的片源使用。每行一个：<code>名称|代理地址</code>，例如 <code>家宽|http://192.168.1.20:7890</code>。可以填多个，保存后在 TG 频道的「代理」下拉里选择；留空保存即清空。支持 HTTP(S) 代理。</p>
   <form method="post" action="/admin/settings/proxies">${csrfInput(csrf)}<div class="field"><textarea name="proxies" rows="4" style="width:100%" placeholder="家宽|http://192.168.1.20:7890">${escapeHtml(proxyText)}</textarea></div><button class="btn primary sm" type="submit">保存代理</button></form></div>
-  <div class="card"><h2>配置说明</h2><p class="note" style="line-height:1.9">模型：在「模型池」添加上游（OpenAI 兼容），在「路由组」拖拽排序。请求失败（超时 / 连接失败 / 401 / 429 / 5xx / 返回错误）会自动切换下一个模型。<br>片源：在「片源」添加 PanSou / Prowlarr / 纸鸢磁力 / TPB (Apibay) / 海搜 / TG 频道，点击检测。Zora 只看到一个聚合连接器，Hub 会按协议汇总结果并保留部分失败标记。<br>统一 Key：同时用于 /v1、/v2… 模型接口与 /connector 片源接口。</p></div></div>`;
+  <div class="card"><h2>配置说明</h2><p class="note" style="line-height:1.9">模型：在「模型池」添加上游（OpenAI 兼容），在「路由组」拖拽排序。请求失败（超时 / 连接失败 / 401 / 429 / 5xx / 返回错误）会自动切换下一个模型。<br>片源：在「片源」添加 PanSou / Prowlarr / 纸鸢磁力 / TPB (Apibay) / Sukebei / U3C3 / 海搜 / TG 频道，点击检测。Zora 只看到一个聚合连接器，Hub 会按协议汇总结果并保留部分失败标记。<br>统一 Key：同时用于 /v1、/v2… 模型接口与 /connector 片源接口。</p></div></div>`;
 }
 
 

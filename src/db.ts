@@ -237,6 +237,40 @@ export async function initDb(): Promise<void> {
     }
     await setSetting("migration.default_magnet_sources_v1", "1");
   }
+
+  // 2026-12-31: second batch of no-account default magnet sources.
+  if ((await getSetting("migration.default_magnet_sources_v2")) === null) {
+    const existingTypes = new Set((await query<{ type: string }>("SELECT DISTINCT type FROM hub_sources")).map((row) => row.type));
+    const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
+    let sortOrder = Number(orderRow?.next ?? 0);
+    const defaults = [
+      { slug: "sukebei", name: "Sukebei · sukebei.nyaa.si", type: "sukebei", baseUrl: "https://sukebei.nyaa.si", creds: {}, timeoutMs: 20000 },
+      { slug: "u3c3", name: "U3C3 · u3c3.com", type: "u3c3", baseUrl: "https://u3c3.com", creds: {}, timeoutMs: 20000 },
+    ];
+    for (const source of defaults) {
+      if (existingTypes.has(source.type)) continue;
+      if (await one("SELECT 1 FROM hub_sources WHERE slug = $1", [source.slug])) continue;
+      await query(
+        "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ($1,$2,$3,$4,$5,1,$6,100,$7)",
+        [source.slug, source.name, source.type, source.baseUrl, encryptJson(source.creds), source.timeoutMs, sortOrder],
+      );
+      existingTypes.add(source.type);
+      sortOrder += 1;
+    }
+    await setSetting("migration.default_magnet_sources_v2", "1");
+  }
+  // Give a brand-new Hub a working TMDB source too: the same keyless mirror Zora
+  // uses by default. Existing administrators' TMDB source lists are never touched.
+  if ((await getSetting("migration.default_tmdb_source_v1")) === null) {
+    const tmdbCount = await one<{ count: number }>("SELECT count(*) AS count FROM hub_tmdb_sources");
+    if (Number(tmdbCount?.count ?? 0) === 0) {
+      await query(
+        "INSERT INTO hub_tmdb_sources (name, base_url, image_base_url, credential_type, secret_enc, enabled, timeout_ms, sort_order) VALUES ($1,$2,$3,$4,$5,1,$6,0)",
+        ["Zora 官方 TMDB · www.zoramedia.top", "https://www.zoramedia.top/3", null, "none", null, 8000],
+      );
+    }
+    await setSetting("migration.default_tmdb_source_v1", "1");
+  }
 }
 
 export async function getSetting(key: string): Promise<string | null> {
