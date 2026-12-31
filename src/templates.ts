@@ -198,14 +198,15 @@ export function groupDetailPage(group: { id: number; slug: string; name: string;
 export function sourcesPage(sources: Array<{ id: number; slug: string; name: string; type: string; base_url: string; enabled: boolean; sort_order: number; last_status: string | null; last_error: string | null; last_latency_ms: number | null; max_results: number; credentials_enc?: string | null; last_checked_at: string | null }>, csrf: string, publicBase: string): string {
   const typeLabel: Record<string, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜" };
   const rows = sources.map((s) => `<li draggable="true" data-id="${s.id}"><input type="hidden" name="order" value="${s.id}"><span class="drag-handle">⠿</span><div style="flex:1;min-width:0"><strong>${escapeHtml(s.name)}</strong> <span class="pill">${escapeHtml(typeLabel[s.type] || s.type)}</span><div class="meta" style="word-break:break-all">${escapeHtml(s.base_url)}</div><div class="meta">${s.last_error ? escapeHtml(s.last_error) : s.last_checked_at ? "最近检测 " + escapeHtml(new Date(s.last_checked_at).toLocaleString("zh-CN")) : "未检测"}</div></div><span class="pill ${s.last_status === "ok" ? "ok" : s.last_status === "failed" ? "bad" : ""}">${escapeHtml(s.last_status || "未检测")}</span><span class="pill ${s.enabled ? "ok" : "bad"}">${s.enabled ? "启用" : "停用"}</span><div class="actions"><button class="btn sm" type="submit" formaction="/admin/sources/${s.id}/test" formmethod="post">检测</button><a class="btn sm ghost" href="/admin/sources/${s.id}">编辑</a><button class="btn sm danger" type="submit" formaction="/admin/sources/${s.id}/delete" formmethod="post" onclick="return confirm('删除这个片源？')">删除</button></div></li>`).join("");
-  return `<div class="card" style="margin-bottom:18px"><div class="split"><div><h2 style="margin:0">片源</h2><p class="note">聚合 PanSou、Prowlarr、纸鸢磁力与海搜；对外只暴露一个符合 Zora 协议的连接器。</p></div><span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="/admin/sources/guide">片源开发规范</a><a class="btn primary" href="/admin/sources/new">添加片源</a></span></div>${copyRow("连接器地址", `${publicBase}/connector`, "sources-url")}<p class="note">在 Zora「设置 → 片源 → 添加来源 → 连接服务」中填写这个地址，并使用统一访问 Key。</p><p class="note">说明：现有片源类型可能无法覆盖所有来源；可以自行修改代码，按照 Zora 片源开发规范开发自定义的片源类型。</p></div>
+  return `<div class="card" style="margin-bottom:18px"><div class="split"><div><h2 style="margin:0">片源</h2><p class="note">聚合 PanSou、Prowlarr、纸鸢磁力、海搜与 TG 频道；对外只暴露一个符合 Zora 协议的连接器。</p></div><span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="/admin/sources/guide">片源开发规范</a><a class="btn primary" href="/admin/sources/new">添加片源</a></span></div>${copyRow("连接器地址", `${publicBase}/connector`, "sources-url")}<p class="note">在 Zora「设置 → 片源 → 添加来源 → 连接服务」中填写这个地址，并使用统一访问 Key。</p><p class="note">说明：现有片源类型可能无法覆盖所有来源；可以自行修改代码，按照 Zora 片源开发规范开发自定义的片源类型。</p></div>
   <div class="card"><form method="post" action="/admin/sources/order" data-auto-order>${csrfInput(csrf)}${rows ? `<ul class="sortable" data-sortable>${rows}</ul><button class="btn sm" type="submit" style="margin-top:12px">保存顺序</button>` : '<p class="note">还没有片源。添加 PanSou、Prowlarr 或纸鸢磁力后，Zora 就可以通过 Hub 搜索。</p>'}</form></div>`;
 }
 
-export function sourceFormPage(source: { id?: number; name?: string; type?: string; base_url?: string; enabled?: boolean; pansou_mode?: string; has_pansou_account?: boolean; has_pansou_token?: boolean; has_api_key?: boolean; max_engines?: number } | null, csrf: string): string {
+export function sourceFormPage(source: { id?: number; name?: string; type?: string; base_url?: string; enabled?: boolean; pansou_mode?: string; has_pansou_account?: boolean; has_pansou_token?: boolean; has_api_key?: boolean; max_engines?: number; tg_channels?: string; tg_proxy?: string } | null, csrf: string, proxies: Array<{ name: string; url: string }> = []): string {
   const isNew = !source?.id;
   const action = isNew ? "/admin/sources" : `/admin/sources/${source!.id}`;
-  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "haisou"].includes(source.type) ? source.type : "pansou";
+  const type = source?.type && ["pansou", "prowlarr", "kiteyuan", "haisou", "tg"].includes(source.type) ? source.type : "pansou";
+  const proxyOptions = proxies.map((p) => `<option value="${escapeHtml(p.url)}" ${source?.tg_proxy === p.url ? "selected" : ""}>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</option>`).join("");
   const mode = source?.pansou_mode || "none";
   const style = (value: boolean) => value ? "" : "display:none";
   return `<div class="card" style="max-width:820px"><form method="post" action="${action}">${csrfInput(csrf)}
@@ -214,6 +215,7 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <option value="prowlarr" ${type === "prowlarr" ? "selected" : ""}>Prowlarr</option>
     <option value="kiteyuan" ${type === "kiteyuan" ? "selected" : ""}>纸鸢磁力</option>
     <option value="haisou" ${type === "haisou" ? "selected" : ""}>海搜</option>
+    <option value="tg" ${type === "tg" ? "selected" : ""}>TG 频道</option>
   </select><p class="note">不同片源类型只显示该服务实际需要的配置，和 Zora 媒体库的设置项保持一致。</p></div>
 
   <fieldset data-source-fields="pansou" style="border:0;padding:0;margin:0;${type === "pansou" ? "" : ";display:none"}">
@@ -249,6 +251,13 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
     <div class="field"><label>API Key（idatariver → 控制台 → API Keys）</label><input name="api_key" type="password" placeholder="${source?.has_api_key ? "已设置（填入新 Key 可替换）" : "粘贴 idr_ 开头的 Key"}" autocomplete="new-password"></div>
     <p class="note">海搜走 idatariver 官方 API，只需要一个 API Key，不需要账号密码或 cookie。<a href="https://www.idatariver.com/zh-cn/console/apikeys" target="_blank" rel="noopener noreferrer"><strong>前往 idatariver 控制台 → API Keys 获取 Key ↗</strong></a>（注册免费，选中 haisou API 项目即可获取 <code>idr_</code> 开头的 Key）。保存前可点击列表里的「检测」，会实际搜索一次验证 Key 是否有效、额度是否足够。</p>
   </fieldset>
+  <fieldset data-source-fields="tg" style="border:0;padding:0;margin:0;${type === "tg" ? "" : ";display:none"}">
+    <div class="field"><label>TG 频道</label><textarea name="tg_channels" rows="6" style="width:100%" placeholder="@频道名（每行一个）">${type === "tg" ? escapeHtml(source?.tg_channels || "") : ""}</textarea>
+      <p class="note">每行一个公开频道：@频道名、频道名或 https://t.me/频道名；也支持粘贴 p115strmhelper 导出的频道 JSON。最多查前 20 个频道；只收 115 分享和磁力。</p></div>
+    <div class="field"><label>代理</label><select name="tg_proxy">
+      <option value="">不使用代理（直连）</option>${proxyOptions}
+    </select><p class="note">代理在「设置 → 片源代理」里维护（可配置多个）；这里下拉选择。不选则直连 t.me。国内网络一般需要一个能访问 Telegram 的代理。</p></div>
+  </fieldset>
   <div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">${isNew ? "添加片源" : "保存片源"}</button><a class="btn ghost" href="/admin/sources">取消</a></div>
   <script>
     function hubSyncPanSouMode(){var m=document.getElementById("pansouMode");if(!m)return;var v=m.value;document.querySelectorAll("[data-pansou-auth]").forEach(function(el){el.style.display=el.getAttribute("data-pansou-auth")===v?"block":"none";});}
@@ -258,11 +267,13 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
   </form></div>`;
 }
 
-export function settingsPage(accessKey: string, publicBase: string, csrf: string): string {
+export function settingsPage(accessKey: string, publicBase: string, csrf: string, proxyText: string = ""): string {
   return `<div class="grid cols-2"><div class="card"><h2>统一访问 Key</h2><p class="note">Zora 的模型 API Key 与片源连接器 Bearer Key 都填这一个值。请勿公开。</p><div class="copy-row"><span class="code" id="accessKeyPlain" style="display:none">${escapeHtml(accessKey)}</span><span class="code" id="accessKeyMasked">${escapeHtml("•".repeat(Math.max(12, Math.min(48, accessKey.length))))}</span><button class="btn sm" type="button" onclick="hubToggleSecret('accessKeyPlain','accessKeyMasked',this)">显示</button><button class="btn sm" type="button" onclick="hubCopy('accessKeyPlain',this)">复制</button></div>
   <form method="post" action="/admin/settings/rotate" onsubmit="return confirm('重新生成后，Zora 里已填的 Key 会失效，需要同步更新。确定继续？')">${csrfInput(csrf)}<button class="btn danger sm" type="submit">重新生成 Key</button></form></div>
   <div class="card"><h2>对外地址</h2><p class="note">Zora 中填写 Hub Base URL 与组路径；片源连接器地址固定为 /connector。</p>${copyRow("模型组 v1", `${publicBase}/v1`, "set-v1")}${copyRow("模型组 v2", `${publicBase}/v2`, "set-v2")}${copyRow("片源连接器", `${publicBase}/connector`, "set-conn")}${copyRow("TMDB API", `${publicBase}/3`, "set-tmdb")}${copyRow("TMDB 图片", `${publicBase}/img/t/p`, "set-tmdb-img")}<p class="note">模型 Base URL 填好后，Zora 的 Model ID 固定填 <code>auto</code>。TMDB API 和模型/片源共用统一访问 Key；TMDB 图片地址匿名访问。</p></div>
-  <div class="card"><h2>配置说明</h2><p class="note" style="line-height:1.9">模型：在「模型池」添加上游（OpenAI 兼容），在「路由组」拖拽排序。请求失败（超时 / 连接失败 / 401 / 429 / 5xx / 返回错误）会自动切换下一个模型。<br>片源：在「片源」添加 PanSou / Prowlarr / 纸鸢磁力 / 海搜，点击检测。Zora 只看到一个聚合连接器，Hub 会按协议汇总结果并保留部分失败标记。<br>统一 Key：同时用于 /v1、/v2… 模型接口与 /connector 片源接口。</p></div></div>`;
+  <div class="card"><h2>片源代理</h2><p class="note">TG 频道等需要代理的片源使用。每行一个：<code>名称|代理地址</code>，例如 <code>家宽|http://192.168.1.20:7890</code>。可以填多个，保存后在 TG 频道的「代理」下拉里选择；留空保存即清空。支持 HTTP(S) 代理。</p>
+  <form method="post" action="/admin/settings/proxies">${csrfInput(csrf)}<div class="field"><textarea name="proxies" rows="4" style="width:100%" placeholder="家宽|http://192.168.1.20:7890">${escapeHtml(proxyText)}</textarea></div><button class="btn primary sm" type="submit">保存代理</button></form></div>
+  <div class="card"><h2>配置说明</h2><p class="note" style="line-height:1.9">模型：在「模型池」添加上游（OpenAI 兼容），在「路由组」拖拽排序。请求失败（超时 / 连接失败 / 401 / 429 / 5xx / 返回错误）会自动切换下一个模型。<br>片源：在「片源」添加 PanSou / Prowlarr / 纸鸢磁力 / 海搜 / TG 频道，点击检测。Zora 只看到一个聚合连接器，Hub 会按协议汇总结果并保留部分失败标记。<br>统一 Key：同时用于 /v1、/v2… 模型接口与 /connector 片源接口。</p></div></div>`;
 }
 
 

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { ProxyAgent } from "undici";
 import { decryptJson } from "./crypto.js";
 import { query, one } from "./db.js";
 
 export const CHANNELS = ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "haisou";
+export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "haisou" | "tg";
 export type FaultReason = "upstream" | "timeout" | "rate_limited" | "auth" | "protocol" | "unsupported_context" | "no_source" | "truncated";
 
 export interface SourceRow {
@@ -53,6 +54,8 @@ interface Credentials {
   password?: string;
   apiKey?: string;
   maxEngines?: number;
+  channels?: string;
+  proxy?: string;
 }
 
 const PANSOU_HOST_BRANDS: Array<[RegExp, Exclude<Channel, "magnet">]> = [
@@ -100,11 +103,12 @@ function credentialsOf(row: SourceRow): Credentials {
   return decryptJson<Credentials>(row.credentials_enc, {});
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number, proxyUrl?: string): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal, redirect: "error" });
+    const extra = proxyUrl ? { dispatcher: new ProxyAgent(proxyUrl) } : {};
+    return await fetch(url, { ...init, ...extra, signal: controller.signal, redirect: "error" } as RequestInit);
   } finally {
     clearTimeout(timer);
   }
@@ -441,6 +445,276 @@ async function kiteyuanSearch(row: SourceRow, creds: Credentials, req: MediaRequ
   return hits.length > row.max_results ? { status: "degraded", results: capped, reason: "truncated" } : { status: "ok", results: capped };
 }
 
+
+// ==================== TG 频道 ====================
+
+const TG_MAX_CHANNELS = 20;
+const TG_CONCURRENCY = 3;
+const TG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+interface TgMessageLink { url: string; kind: "115" | "magnet" | "ed2k"; }
+interface TgMessage {
+  channel: string;
+  msgId?: number;
+  date: string;
+  title: string;
+  content: string;
+  tags: string[];
+  links: TgMessageLink[];
+  main?: TgMessageLink;
+  pass?: string;
+}
+
+const tgNamedEntities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", hellip: "…" };
+function tgDecodeEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]+);/g, (m, body: string) => {
+    if (body.startsWith("#")) {
+      const code = body[1]?.toLowerCase() === "x" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      try { return Number.isFinite(code) ? String.fromCodePoint(code) : m; } catch { return m; }
+    }
+    return tgNamedEntities[body.toLowerCase()] ?? m;
+  });
+}
+
+function tgText(value: string): string {
+  return tgDecodeEntities(value.replace(/<[^>]*>/g, " ")).replace(/[ \t]+/g, " ").trim();
+}
+
+function tgTrimLinkTail(value: string): string {
+  return value.replace(/[.,;。，；）】」"']+#?$/g, "");
+}
+
+export function tgChannelNames(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v !== "string" && typeof v !== "number") return;
+    let s = String(v).trim();
+    if (!s) return;
+    if (s.includes("t.me/")) {
+      s = s.slice(s.indexOf("t.me/") + 5).replace(/^s\//, "");
+    }
+    s = s.replace(/^@/, "");
+    const cut = s.search(/[?#/\s]/);
+    if (cut >= 0) s = s.slice(0, cut);
+    if (!s) return;
+    const key = s.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+  const text = raw.trim();
+  if (text.startsWith("[")) {
+    try {
+      const list: unknown = JSON.parse(text);
+      if (Array.isArray(list)) {
+        for (const entry of list) if (entry && typeof entry === "object") add((entry as Record<string, unknown>).id);
+        return out;
+      }
+    } catch { /* fall through to plain text */ }
+  }
+  for (const token of text.split(/[\n\r,，\s]+/)) add(token);
+  return out;
+}
+
+function tgExtractMessageText(seg: string): string | null {
+  const i = seg.indexOf("js-message_text");
+  if (i < 0) return null;
+  const start = seg.lastIndexOf("<div", i);
+  if (start < 0) return null;
+  const gt = seg.indexOf(">", start);
+  if (gt < 0) return null;
+  const innerStart = gt + 1;
+  let depth = 1;
+  let j = innerStart;
+  while (j < seg.length && depth > 0) {
+    const openIdx = seg.indexOf("<div", j);
+    const closeIdx = seg.indexOf("</div>", j);
+    if (closeIdx < 0) return seg.slice(innerStart);
+    if (openIdx >= 0 && openIdx < closeIdx) {
+      depth++;
+      j = openIdx + 4;
+    } else {
+      depth--;
+      if (depth === 0) return seg.slice(innerStart, j + closeIdx);
+      j += closeIdx + 6;
+    }
+  }
+  return seg.slice(innerStart);
+}
+
+const TG_LINK_PATTERNS: Array<{ kind: "115" | "magnet" | "ed2k"; re: RegExp }> = [
+  { kind: "115", re: /https?:\/\/(?:115\.com|115cdn\.com|anxia\.com)\/s\/[A-Za-z0-9_-]+(?:\?[^"'\s<>]*)?(?:#[^"'\s<>]*)?/gi },
+  { kind: "magnet", re: /magnet:\?xt=urn:btih:[0-9a-zA-Z]{8,}/gi },
+  { kind: "ed2k", re: /ed2k:\/\/\|file\|[^|<>\s]+\|\d+\|[0-9a-fA-F]{32}\|\/?/gi },
+];
+const TG_PASS_RE = /(?:提取码|访问码|密码|口令)\s*[:：]?\s*([0-9a-zA-Z]{4})/;
+const TG_PASS_URL_RE = /[?&](?:password|pwd|code)=([0-9a-zA-Z]+)/;
+const TG_HREF_RE = /href="([^"]+)"/g;
+const TG_TAG_RE = /#([^#\s<>"']+)/g;
+const TG_TITLE_LEAD_RE = /^\s*(?:资源)?(?:名称|片名|标题)\s*[:：]\s*/;
+
+function tgParseMessage(segInput: string, fallbackChannel: string): TgMessage | null {
+  const seg = segInput.replace(/<\/?mark\b[^>]*>/g, "");
+  const inner = tgExtractMessageText(seg);
+  if (inner === null) return null;
+  const msg: TgMessage = { channel: fallbackChannel, date: "", title: "", content: "", tags: [], links: [] };
+  const post = /data-post="([^"\/]+)\/(\d+)"/.exec(seg);
+  if (post) { msg.channel = post[1]!; msg.msgId = Number(post[2]); }
+  const time = /<time[^>]*datetime="([^"]+)"/.exec(seg);
+  if (time) msg.date = time[1]!;
+
+  const seenLinks = new Set<string>();
+  const addLink = (raw: string) => {
+    const text = tgDecodeEntities(raw);
+    for (const pattern of TG_LINK_PATTERNS) {
+      for (const match of text.matchAll(pattern.re)) {
+        const url = match[0];
+        if (seenLinks.has(url)) continue;
+        seenLinks.add(url);
+        const item: TgMessageLink = { url, kind: pattern.kind };
+        msg.links.push(item);
+      }
+    }
+  };
+  for (const m of inner.matchAll(TG_HREF_RE)) addLink(m[1]!);
+  addLink(inner);
+
+  for (const m of inner.matchAll(TG_TAG_RE)) { if (msg.tags.length < 6) msg.tags.push(m[1]!); }
+  const parts = inner.split(/<br\s*\/?>/i, 2);
+  msg.title = tgText(parts[0] ?? "");
+  if (parts.length > 1) msg.content = tgText(parts[1]!);
+  if (!msg.title) msg.title = tgText(inner);
+  if (!msg.title) return null;
+
+  for (const source of [msg.title, msg.content]) {
+    const m = TG_PASS_RE.exec(source);
+    if (m) { msg.pass = m[1]; break; }
+  }
+  if (!msg.pass) {
+    for (const l of msg.links) {
+      if (l.kind !== "115") continue;
+      const m = TG_PASS_URL_RE.exec(l.url);
+      if (m) { msg.pass = m[1]; break; }
+    }
+  }
+  msg.main = msg.links.find((l) => l.kind === "115") ?? msg.links[0];
+  return msg;
+}
+
+function tgParseChannel(pageHtml: string, channel: string): TgMessage[] {
+  const marker = "tgme_widget_message_wrap";
+  const out: TgMessage[] = [];
+  let pos = 0;
+  while (true) {
+    const start = pageHtml.indexOf(marker, pos);
+    if (start < 0) break;
+    let end = pageHtml.indexOf(marker, start + marker.length);
+    if (end < 0) end = pageHtml.length;
+    const seg = pageHtml.slice(start, end);
+    pos = start + marker.length;
+    const msg = tgParseMessage(seg, channel);
+    if (msg && msg.links.length) out.push(msg);
+  }
+  return out;
+}
+
+function tgLinkFileName(link: string): string {
+  if (link.toLowerCase().startsWith("ed2k://")) {
+    const parts = link.split("|");
+    if (parts.length >= 4) { try { return decodeURIComponent(parts[2]!); } catch { return parts[2]!; } }
+    return "";
+  }
+  if (link.toLowerCase().startsWith("magnet:")) {
+    try { return new URL(link).searchParams.get("dn") ?? ""; } catch { return ""; }
+  }
+  return "";
+}
+
+function tgUpstream(channel: string): string {
+  return ("tg." + channel).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+}
+
+function tgMessageHits(messages: TgMessage[], seen: Set<string>): MediaHit[] {
+  const out: MediaHit[] = [];
+  for (const msg of messages) {
+    let msgTitle = msg.title.replace(TG_TITLE_LEAD_RE, "").trim() || msg.title;
+    const sizeMatch = /(\d+(?:\.\d+)?)\s*(T|G|M|K)(?:i?B)?(?![A-Za-z])/i.exec(msg.content);
+    const sizeBytes = sizeMatch ? parseSize(sizeMatch[1]! + sizeMatch[2]!) : undefined;
+    for (const l of msg.links) {
+      const url = tgTrimLinkTail(l.url);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const fileName = tgLinkFileName(url);
+      const title = (fileName && stripTags(fileName)) || msgTitle || "TG 频道资源";
+      if (l.kind === "115") {
+        out.push({
+          kind: "share", brand: "115", title, url,
+          ...(msg.pass ? { password: msg.pass } : {}),
+          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          ...(msg.date ? { postedAt: msg.date } : {}),
+          upstream: tgUpstream(msg.channel),
+        });
+      } else if (l.kind === "magnet") {
+        const infoHash = infoHashOf(url);
+        if (!infoHash) continue;
+        out.push({
+          kind: "magnet", title, infoHash,
+          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          ...(msg.date ? { postedAt: msg.date } : {}),
+          upstream: tgUpstream(msg.channel),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+async function tgSearch(row: SourceRow, creds: Credentials, req: MediaRequest): Promise<MediaReply> {
+  const channels = tgChannelNames(creds.channels ?? "").slice(0, TG_MAX_CHANNELS);
+  if (!channels.length) return replyFault("no_source");
+  if (req.channels?.length && !req.channels.some((c) => c === "115" || c === "magnet")) {
+    return { status: "ok", results: [] };
+  }
+  const base = normalizeBase(row.base_url || "https://t.me");
+  const proxy = creds.proxy?.trim() || undefined;
+  const pages: Array<string | null> = new Array(channels.length).fill(null);
+  const errors: unknown[] = [];
+  let next = 0;
+  async function worker() {
+    while (true) {
+      const i = next++;
+      if (i >= channels.length) return;
+      const url = base + "/s/" + encodeURIComponent(channels[i]!) + "?q=" + encodeURIComponent(req.keyword);
+      try {
+        const response = await fetchWithTimeout(url, {
+          headers: { "user-agent": TG_UA, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8", accept: "text/html,application/xhtml+xml" },
+        }, row.timeout_ms, proxy);
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        pages[i] = await response.text();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(TG_CONCURRENCY, channels.length) }, () => worker()));
+
+  let failReason: FaultReason | undefined;
+  for (const err of errors) failReason = mergeReason(failReason, errorReason(err));
+  if (errors.length === channels.length) return replyFault(failReason ?? "upstream");
+
+  const seen = new Set<string>();
+  const hits: MediaHit[] = [];
+  for (let i = 0; i < channels.length; i++) {
+    const html = pages[i];
+    if (html === null || html === undefined) continue;
+    hits.push(...tgMessageHits(tgParseChannel(html, channels[i]!), seen));
+  }
+  if (errors.length > 0) return { status: "degraded", reason: failReason ?? "upstream", results: hits };
+  return { status: "ok", results: hits };
+}
+
+
 export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<MediaReply> {
   const creds = credentialsOf(row);
   try {
@@ -450,6 +724,7 @@ export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<M
     else if (row.type === "prowlarr") reply = await prowlarrSearch(row, creds, req);
     else if (row.type === "kiteyuan") reply = await kiteyuanSearch(row, creds, req);
     else if (row.type === "haisou") reply = await haisouSearch(row, creds, req);
+    else if (row.type === "tg") reply = await tgSearch(row, creds, req);
     else reply = replyFault("protocol");
     if (reply.status !== "fault") {
       const filtered = reply.results.filter((hit) => validHit(hit, req.channels));
@@ -472,6 +747,7 @@ const TYPE_CAPS: Record<SourceType, { media: Channel[]; subtitles: "none" | "tex
   haisou: { media: ["quark", "uc", "115", "tianyi", "123", "guangya"], subtitles: "none" },
   prowlarr: { media: ["magnet"], subtitles: "none" },
   kiteyuan: { media: ["magnet"], subtitles: "none" },
+  tg: { media: ["115", "magnet"], subtitles: "none" },
 };
 
 export interface SourceCaps { media: Channel[]; subtitles: "none" | "text-v1"; episode?: boolean; subtitleEpisode?: boolean }
@@ -539,6 +815,13 @@ export async function probeSource(row: SourceRow): Promise<{ ok: boolean; messag
       const caps: SourceCaps = { ...TYPE_CAPS.haisou };
       await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
       return { ok: true, message: "海搜源检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "tg") {
+      const reply = await tgSearch(row, creds, { keyword: "test" });
+      if (reply.status === "fault") throw new Error("TG 频道检测失败：连不上 t.me 或代理不可用（" + (reply.reason ?? "upstream") + "）");
+      const caps: SourceCaps = { ...TYPE_CAPS.tg };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "TG 频道检测通过", caps, latencyMs: Date.now() - started };
     }
     const reply = await kiteyuanSearch(row, creds, { keyword: "test", channels: ["magnet"] });
     if (reply.status === "fault") throw new Error("纸鸢磁力检测失败");

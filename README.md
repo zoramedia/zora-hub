@@ -13,7 +13,7 @@ Zora Hub 把多个大模型上游、多个片源、TMDB 与外部媒体库 Webho
 | 能力 | Zora 中填写 | 说明 |
 | --- | --- | --- |
 | 模型网关 | `http://<hub>:26791/v1`，Model ID 填 `auto` | 每个路由组一个 OpenAI Chat Completions 兼容地址，组内模型按顺序故障转移 |
-| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / 海搜 聚合成一个 Zora Connector v1 连接器 |
+| 片源连接器 | `http://<hub>:26791/connector` | 把 PanSou / Prowlarr / 纸鸢磁力 / 海搜 / TG 频道 聚合成一个 Zora Connector v1 连接器 |
 | TMDB API 代理 | `http://<hub>:26791/3` | 按顺序尝试多个 TMDB 源，支持 API Key / Bearer / 无认证 |
 | TMDB 图片代理 | `http://<hub>:26791/img/t/p` | 匿名访问，默认直接回源官方 `image.tmdb.org/t/p`；显式 `image_base_url` 可覆盖，带 24 小时缓存头 |
 | 外部库 Webhook 总线 | `http://<hub>:26791/webhook/library-landed` | 一次回调分发给所有启用的 Emby / Jellyfin / Plex / 自定义 Webhook |
@@ -127,7 +127,8 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 
 - **模型池**：统一维护所有上游模型。常用厂商有预设（自动填 Base URL、协议、默认模型）；支持 OpenAI 兼容与 Anthropic 原生协议，超时默认 30 秒，可加额外请求头。
 - **路由组**：每个组暴露 `{hub}/<slug>`（默认 `v1`、`v2`）。在组详情里把模型加入故障转移链，拖拽排序后点**保存顺序**；只尝试已启用的组和模型。
-- **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet，新建后需手动勾选启用）、海搜（quark / uc / 115 / tianyi / 123 / guangya）。添加后可「检测」，失败会写入状态与错误。
+- **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet，新建后需手动勾选启用）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
+- **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口`），TG 源里的「代理」下拉选择一个。
 - **TMDB 源**：按列表顺序依次尝试；填 Base URL（只填域名会自动补 `/3`）、图片地址、认证方式与密钥，可「检测」。
 - **外部库 Webhooks**：Emby / Jellyfin / Plex 填服务根地址，自定义 Webhook 填目标 URL；同类可添加多个。地址不要带查询参数。
 - **调用日志**：记录 `chat` / `tmdb` / `source.search` / `source.subtitles` / `webhook`，后台显示最近 150 条。
@@ -191,7 +192,7 @@ src/
 ## 已知限制
 
 - 单管理员：无多用户、权限或改密界面；`HUB_ADMIN_PASSWORD` 只在首次初始化时生效。
-- 后台片源表单目前只提供 PanSou、Prowlarr、纸鸢磁力、海搜；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
+- 后台片源表单目前只提供 PanSou、Prowlarr、纸鸢磁力、海搜、TG 频道；`zora_connector` 适配器与字幕聚合能力存在，但没有后台录入入口。
 - 片源的 `timeout_ms` / `max_results` 新建后固定为 20000 / 100，后台表单暂不提供修改。
 - Anthropic 兼容层只覆盖文本与工具调用，多模态内容块、`response_format` 等不转发，`max_tokens` 默认 8192。
 - 流式故障转移只在首个事件前可切换。

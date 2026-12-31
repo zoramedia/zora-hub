@@ -3,9 +3,9 @@ import formbody from "@fastify/formbody";
 import { Readable } from "node:stream";
 import { PORT, PUBLIC_BASE_URL } from "./config.js";
 import { decryptJson, decryptText, encryptJson, encryptText, stableKadoIdentity, verifyPassword, randomToken, safeEqual } from "./crypto.js";
-import { getAccessKey, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
+import { getAccessKey, getSetting, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
 import { chatWithGroup } from "./gateway.js";
-import { aggregateSearch, aggregateSubtitleFetch, aggregateSubtitleSearch, aggregatedManifest, CHANNELS, probeSource, storedCaps, type Channel, type MediaRequest, type SourceRow } from "./sources.js";
+import { aggregateSearch, aggregateSubtitleFetch, aggregateSubtitleSearch, aggregatedManifest, CHANNELS, probeSource, storedCaps, tgChannelNames, type Channel, type MediaRequest, type SourceRow } from "./sources.js";
 import { normalizeTmdbSourceBase, probeTmdbSource, proxyTmdbRequest, proxyTmdbImageRequest, type TmdbSourceRow } from "./tmdb-proxy.js";
 import { getHubPreset, HUB_LLM_PRESETS } from "./llm-presets.js";
 import { HUB_WEBHOOK_TYPES, HUB_WEBHOOK_TYPE_LABELS, dispatchHubWebhookBus, type HubWebhookRow } from "./webhook-bus.js";
@@ -344,9 +344,57 @@ fastify.post("/admin/groups/:id/order", async (request, reply) => {
 });
 
 // ---------- Sources ----------
-const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "haisou"] as const;
+interface SourceProxy { name: string; url: string; }
+const SOURCE_PROXIES_SETTING_KEY = "source.proxies";
+
+function normalizeSourceProxyUrl(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value.includes("://") ? value : "http://" + value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!url.hostname) return null;
+    return url.toString();
+  } catch { return null; }
+}
+
+function parseSourceProxyText(raw: string): { proxies: SourceProxy[]; error?: string } {
+  const proxies: SourceProxy[] = [];
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const bar = line.indexOf("|");
+    const name = bar >= 0 ? line.slice(0, bar).trim() : "";
+    const rawUrl = bar >= 0 ? line.slice(bar + 1).trim() : line;
+    const url = normalizeSourceProxyUrl(rawUrl);
+    if (!url) return { proxies: [], error: "第 " + (i + 1) + " 行代理地址无效，格式应为 名称|http://IP:端口" };
+    proxies.push({ name: name || "代理" + (proxies.length + 1), url });
+  }
+  return { proxies };
+}
+
+async function readSourceProxies(): Promise<SourceProxy[]> {
+  const raw = await getSetting(SOURCE_PROXIES_SETTING_KEY);
+  if (!raw) return [];
+  try {
+    const arr: unknown = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const out: SourceProxy[] = [];
+    for (const item of arr) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const url = typeof rec.url === "string" ? normalizeSourceProxyUrl(rec.url) : null;
+      if (!url) continue;
+      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "代理";
+      out.push({ name, url });
+    }
+    return out;
+  } catch { return []; }
+}
+
+const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "haisou", "tg"] as const;
 type HubSourceType = (typeof HUB_SOURCE_TYPES)[number];
-const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜" };
+const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", haisou: "海搜", tg: "TG 频道" };
 
 function isHubSourceType(value: string): value is HubSourceType {
   return (HUB_SOURCE_TYPES as readonly string[]).includes(value);
@@ -362,6 +410,8 @@ function sourceFormView(source: SourceRow) {
     has_pansou_token: Boolean(creds.bearerToken),
     has_api_key: Boolean(creds.apiKey),
     max_engines: typeof creds.maxEngines === "number" ? creds.maxEngines : 4,
+    tg_channels: typeof creds.channels === "string" ? creds.channels : "",
+    tg_proxy: typeof creds.proxy === "string" ? creds.proxy : "",
   };
 }
 
@@ -376,19 +426,22 @@ fastify.get("/admin/sources/guide", async (request, reply) => {
 });
 
 fastify.get("/admin/sources/new", async (request, reply) => {
-  return reply.type("text/html; charset=utf-8").send(view.layout("添加片源", "sources", view.sourceFormPage(null, request.hubSid || ""), { admin: request.hubAdmin?.username }));
+  const proxies = await readSourceProxies();
+  return reply.type("text/html; charset=utf-8").send(view.layout("添加片源", "sources", view.sourceFormPage(null, request.hubSid || "", proxies), { admin: request.hubAdmin?.username }));
 });
 
 fastify.get("/admin/sources/:id", async (request, reply) => {
   const source = await one<SourceRow>("SELECT * FROM hub_sources WHERE id = $1", [Number((request.params as { id: string }).id)]);
   if (!source) return reply.code(404).type("text/plain").send("片源不存在");
-  return reply.type("text/html; charset=utf-8").send(view.layout("编辑片源", "sources", view.sourceFormPage(sourceFormView(source), request.hubSid || ""), { admin: request.hubAdmin?.username }));
+  const proxies = await readSourceProxies();
+  return reply.type("text/html; charset=utf-8").send(view.layout("编辑片源", "sources", view.sourceFormPage(sourceFormView(source), request.hubSid || "", proxies), { admin: request.hubAdmin?.username }));
 });
 
 function sourceBaseInput(body: Record<string, unknown>, type: HubSourceType): string {
   if (type === "pansou") return field(body, "pansou_url");
   if (type === "prowlarr") return field(body, "prowlarr_url");
   if (type === "haisou") return "https://apiok.us/api/b9d1/search";
+  if (type === "tg") return "https://t.me";
   return field(body, "kiteyuan_url");
 }
 
@@ -440,6 +493,15 @@ function buildSourceCredentials(type: HubSourceType, body: Record<string, unknow
     const apiKey = String(body.api_key || "").trim() || String(existing.apiKey || "");
     if (!apiKey) return { error: "请填写海搜 API Key" };
     return { creds: { apiKey } };
+  }
+  if (type === "tg") {
+    const rawChannels = typeof body.tg_channels === "string" ? body.tg_channels : String(existing.channels || "");
+    const channels = tgChannelNames(rawChannels);
+    if (!channels.length) return { error: "请至少填写一个 TG 频道" };
+    const rawProxy = typeof body.tg_proxy === "string" ? body.tg_proxy.trim() : String(existing.proxy || "");
+    const proxy = rawProxy ? normalizeSourceProxyUrl(rawProxy) : "";
+    if (rawProxy && !proxy) return { error: "TG 代理地址无效" };
+    return { creds: { channels: channels.join("\n"), ...(proxy ? { proxy } : {}) } };
   }
   const parsed = Number(field(body, "max_engines") || existing.maxEngines || 4);
   const maxEngines = Number.isFinite(parsed) ? Math.max(1, Math.min(6, Math.round(parsed))) : 4;
@@ -624,12 +686,23 @@ fastify.post("/admin/tmdb/order", async (request, reply) => {
 
 // ---------- Settings / Logs ----------
 fastify.get("/admin/settings", async (request, reply) => {
-  return reply.type("text/html; charset=utf-8").send(view.layout("设置", "settings", view.settingsPage(await getAccessKey(), publicBase(request), request.hubSid || ""), { admin: request.hubAdmin?.username, ...flashFromQuery(request) }));
+  const proxies = await readSourceProxies();
+  const proxyText = proxies.map((p) => p.name + "|" + p.url).join("\n");
+  return reply.type("text/html; charset=utf-8").send(view.layout("设置", "settings", view.settingsPage(await getAccessKey(), publicBase(request), request.hubSid || "", proxyText), { admin: request.hubAdmin?.username, ...flashFromQuery(request) }));
 });
 
 fastify.post("/admin/settings/rotate", async (request, reply) => {
   await rotateAccessKey();
   return redirect(reply, "/admin/settings", { msg: "访问 Key 已重新生成，请同步更新 Zora" });
+});
+
+fastify.post("/admin/settings/proxies", async (request, reply) => {
+  const body = (request.body || {}) as Record<string, unknown>;
+  const raw = typeof body.proxies === "string" ? body.proxies : "";
+  const parsed = parseSourceProxyText(raw);
+  if (parsed.error) return redirect(reply, "/admin/settings", { err: parsed.error });
+  await setSetting(SOURCE_PROXIES_SETTING_KEY, JSON.stringify(parsed.proxies));
+  return redirect(reply, "/admin/settings", { msg: "已保存 " + parsed.proxies.length + " 个片源代理" });
 });
 
 fastify.get("/admin/logs", async (request, reply) => {
