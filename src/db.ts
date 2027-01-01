@@ -201,8 +201,6 @@ export async function initDb(): Promise<void> {
   const tmdbColumns = new Set((sqlite.prepare("PRAGMA table_info(hub_tmdb_sources)").all() as { name: string }[]).map((c) => c.name));
   if (!tmdbColumns.has("image_base_url")) sqlite.exec("ALTER TABLE hub_tmdb_sources ADD COLUMN image_base_url TEXT");
 
-  // Hide the official host from every admin label; the stored upstream URL is unchanged.
-  await query("UPDATE hub_tmdb_sources SET name = 'Zora 官方 TMDB' WHERE name LIKE 'Zora 官方 TMDB · %' AND base_url LIKE '%zoramedia.top%';");
   const admins = await query<{ count: number }>("SELECT count(*) AS count FROM hub_admins");
   if (Number(admins[0]?.count ?? 0) === 0) {
     if (!ADMIN_PASSWORD) throw new Error("HUB_ADMIN_PASSWORD is required for first start");
@@ -233,8 +231,9 @@ export async function initDb(): Promise<void> {
     const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
     let sortOrder = Number(orderRow?.next ?? 0);
     const defaults = [
-      { slug: "apibay", name: "TPB (Apibay) · apibay.org", type: "apibay", baseUrl: "https://apibay.org", creds: {}, timeoutMs: 20000 },
-      { slug: "kiteyuan", name: "纸鸢磁力 · magnet.kiteyuan.info", type: "kiteyuan", baseUrl: "https://magnet.kiteyuan.info/api/v1", creds: { maxEngines: 4 }, timeoutMs: 20000 },
+      { slug: "apibay", name: "示例 · TPB (Apibay)", type: "apibay", baseUrl: "https://apibay.org", creds: {}, timeoutMs: 20000 },
+      { slug: "kiteyuan", name: "示例 · 纸鸢磁力", type: "kiteyuan", baseUrl: "https://magnet.kiteyuan.info/api/v1", creds: { maxEngines: 4 }, timeoutMs: 20000 },
+      { slug: "seedhub", name: "示例 · SeedHub", type: "seedog", baseUrl: "https://seedog.cc", creds: {}, timeoutMs: 20000 },
     ];
     for (const source of defaults) {
       if (existingTypes.has(source.type)) continue;
@@ -249,6 +248,24 @@ export async function initDb(): Promise<void> {
     await setSetting("migration.default_magnet_sources_v1", "1");
   }
 
+  if ((await getSetting("migration.default_seedhub_source_v1")) === null) {
+    const hasSeedhub = await one("SELECT 1 FROM hub_sources WHERE type = 'seedog'");
+    if (!hasSeedhub) {
+      const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
+      await query(
+        "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ('seedhub',$1,'seedog','https://seedog.cc',$2,1,20000,100,$3)",
+        ["示例 · SeedHub", encryptJson({}), Number(orderRow?.next ?? 0)],
+      );
+    }
+    await setSetting("migration.default_seedhub_source_v1", "1");
+  }
+  await query("UPDATE hub_sources SET name = '示例 · TPB (Apibay)' WHERE slug = 'apibay' AND name = 'TPB (Apibay) · apibay.org'");
+  await query("UPDATE hub_sources SET name = '示例 · 纸鸢磁力' WHERE slug = 'kiteyuan' AND name = '纸鸢磁力 · magnet.kiteyuan.info'");
+  if ((await getSetting("migration.remove_default_tmdb_source_v1")) === null) {
+    await query("DELETE FROM hub_tmdb_sources WHERE credential_type = 'none' AND base_url IN ('https://www.zoramedia.top/3', 'https://zoramedia.top/3')");
+    await setSetting("migration.remove_default_tmdb_source_v1", "1");
+  }
+
   // 2026-12-31: Sukebei and U3C3 are no longer built in. Remove rows seeded by
   // earlier builds so upgraded databases match fresh ones (which never get them).
   // The one-shot marker keeps this cleanup from re-running on every start.
@@ -257,18 +274,7 @@ export async function initDb(): Promise<void> {
     await setSetting("migration.remove_sukebei_u3c3_v1", "1");
   }
 
-  // Give a brand-new Hub a working TMDB source too: the same keyless mirror Zora
-  // uses by default. Existing administrators' TMDB source lists are never touched.
-  if ((await getSetting("migration.default_tmdb_source_v1")) === null) {
-    const tmdbCount = await one<{ count: number }>("SELECT count(*) AS count FROM hub_tmdb_sources");
-    if (Number(tmdbCount?.count ?? 0) === 0) {
-      await query(
-        "INSERT INTO hub_tmdb_sources (name, base_url, image_base_url, credential_type, secret_enc, enabled, timeout_ms, sort_order) VALUES ($1,$2,$3,$4,$5,1,$6,0)",
-        ["Zora 官方 TMDB", "https://www.zoramedia.top/3", null, "none", null, 8000],
-      );
-    }
-    await setSetting("migration.default_tmdb_source_v1", "1");
-  }
+
 }
 
 export async function getSetting(key: string): Promise<string | null> {

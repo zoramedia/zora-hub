@@ -8,7 +8,6 @@ import { chatWithGroup } from "./gateway.js";
 import { aggregateSearch, aggregateSubtitleFetch, aggregateSubtitleSearch, aggregatedManifest, CHANNELS, probeSource, storedCaps, tgChannelNames, type Channel, type MediaRequest, type SourceRow } from "./sources.js";
 import { normalizeTmdbSourceBase, probeTmdbSource, proxyTmdbRequest, proxyTmdbImageRequest, type TmdbSourceRow } from "./tmdb-proxy.js";
 import { getHubPreset, HUB_LLM_PRESETS } from "./llm-presets.js";
-import { HUB_WEBHOOK_TYPES, HUB_WEBHOOK_TYPE_LABELS, dispatchHubWebhookBus, type HubWebhookRow } from "./webhook-bus.js";
 import * as view from "./templates.js";
 
 declare module "fastify" {
@@ -995,70 +994,6 @@ fastify.get("/3/*", async (request, reply) => {
   const queryString = rawUrl.includes("?") ? rawUrl.slice(rawUrl.indexOf("?") + 1) : "";
   const result = await proxyTmdbRequest(tail, new URLSearchParams(queryString));
   return reply.code(result.status).header("content-type", "application/json; charset=utf-8").send(result.text);
-});
-
-// ---------- Webhook bus ----------
-type HubWebhookInput = { name: string; type: string; baseUrl: string; secret: string; enabled: boolean };
-function webhookInput(body: Record<string, unknown>): HubWebhookInput {
-  return { name: field(body, "name").slice(0, 120), type: field(body, "type"), baseUrl: field(body, "base_url").slice(0, 500), secret: String(body.secret || "").trim().slice(0, 2000), enabled: boolField(body, "enabled") };
-}
-function validWebhookInput(input: HubWebhookInput): string | null {
-  if (!input.name || !input.baseUrl) return "名称和服务地址不能为空";
-  if (!(HUB_WEBHOOK_TYPES as readonly string[]).includes(input.type)) return "未知的 Webhook 类型";
-  try { const u = new URL(input.baseUrl); if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(); if (input.type !== "custom" && (u.search || u.hash)) return "Emby/Jellyfin/Plex 地址只需填到端口或反代路径，不要带查询参数"; } catch { return "服务地址必须是 http(s) URL"; }
-  if (input.type !== "custom" && !input.secret) return "Emby/Jellyfin/Plex 需要填写对应的 API 密钥或 Token";
-  if (input.type === "plex" && /\/library\/sections/i.test(input.baseUrl)) return "Plex 地址填到服务器根地址即可（不要带 /library/sections）";
-  if ((input.type === "emby" || input.type === "jellyfin") && /\/library\/refresh/i.test(input.baseUrl)) return "Emby/Jellyfin 地址填到服务器根地址即可（不要带 /Library/Refresh）";
-  return null;
-}
-
-fastify.get("/admin/webhooks", async (request, reply) => {
-  const targets = await query<HubWebhookRow & { has_secret: boolean }>(
-    "SELECT id, name, type, base_url, secret_enc, enabled, (secret_enc IS NOT NULL AND secret_enc <> '') AS has_secret FROM hub_webhook_targets ORDER BY id",
-  );
-  return reply.type("text/html; charset=utf-8").send(view.layout("外部库webhooks", "webhooks", view.webhookBusPage(targets.map((t) => ({ id: Number(t.id), name: t.name, type: t.type, base_url: t.base_url, enabled: t.enabled, has_secret: Boolean(t.has_secret) })), request.hubSid || "", publicBase(request)), { admin: request.hubAdmin?.username, ...flashFromQuery(request) }));
-});
-
-fastify.post("/admin/webhooks", async (request, reply) => {
-  const input = webhookInput((request.body || {}) as Record<string, unknown>);
-  const error = validWebhookInput(input);
-  if (error) return redirect(reply, "/admin/webhooks", { err: error });
-  await query("INSERT INTO hub_webhook_targets (name, type, base_url, secret_enc, enabled) VALUES ($1,$2,$3,$4,$5)", [input.name, input.type, input.baseUrl, input.secret ? encryptText(input.secret) : null, input.enabled]);
-  return redirect(reply, "/admin/webhooks", { msg: "Webhook 目标已添加" });
-});
-
-fastify.post("/admin/webhooks/:id", async (request, reply) => {
-  const id = Number((request.params as { id: string }).id);
-  const existing = await one<{ secret_enc: string | null }>("SELECT secret_enc FROM hub_webhook_targets WHERE id = $1", [id]);
-  if (!existing) return reply.code(404).type("text/plain").send("Webhook 目标不存在");
-  const input = webhookInput((request.body || {}) as Record<string, unknown>);
-  const error = validWebhookInput({ ...input, secret: input.secret || existing.secret_enc ? (input.secret || "present") : "" });
-  if (error) return redirect(reply, "/admin/webhooks", { err: error });
-  const secretEnc = input.secret ? encryptText(input.secret) : existing.secret_enc;
-  await query("UPDATE hub_webhook_targets SET name=$2, type=$3, base_url=$4, secret_enc=$5, enabled=$6, updated_at=now() WHERE id=$1", [id, input.name, input.type, input.baseUrl, secretEnc, input.enabled]);
-  return redirect(reply, "/admin/webhooks", { msg: "Webhook 目标已保存" });
-});
-
-fastify.post("/admin/webhooks/:id/delete", async (request, reply) => {
-  const id = Number((request.params as { id: string }).id);
-  await query("DELETE FROM hub_webhook_targets WHERE id = $1", [id]);
-  return redirect(reply, "/admin/webhooks", { msg: "Webhook 目标已删除" });
-});
-
-fastify.post("/webhook/library-landed", async (request, reply) => {
-  if (!(await apiAuthorized(request, reply))) return;
-  const body = (request.body && typeof request.body === "object" && !Array.isArray(request.body)) ? request.body as Record<string, unknown> : {};
-  const targets = await query<HubWebhookRow>("SELECT id, name, type, base_url, secret_enc, enabled FROM hub_webhook_targets WHERE enabled = true ORDER BY id");
-  const started = Date.now();
-  if (targets.length === 0) {
-    await writeLog("webhook", "library.landed", "ok", Date.now() - started, { delivered: 0 });
-    return reply.send({ ok: true, delivered: 0, results: [] });
-  }
-  const results = await dispatchHubWebhookBus(targets, body);
-  const delivered = results.filter((r) => r.ok).length;
-  await writeLog("webhook", "library.landed", delivered > 0 ? "ok" : "failed", Date.now() - started, { delivered, total: targets.length, results });
-  if (delivered === 0) return reply.code(502).send({ ok: false, delivered, results });
-  return reply.send({ ok: true, delivered, results });
 });
 
 fastify.setErrorHandler((error, request, reply) => {

@@ -63,7 +63,6 @@ export function layout(title: string, active: string, body: string, opts?: { adm
     `<div class="nav-group${active === "models" || active === "groups" ? " active" : ""}"><div class="nav-group-label">大模型</div><div class="nav-sub">${link("models", "/admin/models", "模型池")}${link("groups", "/admin/groups", "路由组")}</div></div>`,
     link("sources", "/admin/sources", "片源"),
     link("tmdb", "/admin/tmdb", "TMDB 源"),
-    link("webhooks", "/admin/webhooks", "外部库webhooks"),
     link("logs", "/admin/logs", "调用日志"),
     link("settings", "/admin/settings", "设置"),
   ].join("");
@@ -345,7 +344,7 @@ export function tmdbSourceFormPage(source: { id?: number; name?: string; base_ur
   const action = isNew ? "/admin/tmdb" : `/admin/tmdb/${source!.id}`;
   const type = source?.credential_type || "none";
   return `<div class="card" style="max-width:820px"><form method="post" action="${action}">${csrfInput(csrf)}
-  <div class="row"><div class="field"><label>名称</label><input name="name" value="${escapeHtml(source?.name || "")}" placeholder="例如 TMDB 官方 API" required></div><div class="field"><label>Base URL</label><input name="base_url" value="${/zoramedia\.top/i.test(source?.base_url || "") ? "" : escapeHtml(source?.base_url || "")}" placeholder="留空保持 Zora 官方 TMDB" required></div></div>
+  <div class="row"><div class="field"><label>名称</label><input name="name" value="${escapeHtml(source?.name || "")}" placeholder="例如 TMDB 官方 API" required></div><div class="field"><label>Base URL</label><input name="base_url" value="${/zoramedia\.top/i.test(source?.base_url || "") ? "" : escapeHtml(source?.base_url || "")}" placeholder="留空保持当前地址" required></div></div>
   <div class="field"><label>图片 Base URL（可选）</label><input name="image_base_url" value="${escapeHtml(source?.image_base_url || "")}" placeholder="留空默认使用官方 https://image.tmdb.org/t/p"><p class="note">图片默认统一使用 TMDB 官方 CDN https://image.tmdb.org/t/p，不随 API Base URL 变化；如需自定义图片代理，可在此填写完整图片根地址。</p></div>
   <div class="row"><div class="field"><label>认证方式</label><select name="credential_type"><option value="none" ${type === "none" ? "selected" : ""}>无认证（公开代理）</option><option value="api_key" ${type === "api_key" ? "selected" : ""}>API Key（v3，作为 api_key 查询参数）</option><option value="bearer" ${type === "bearer" ? "selected" : ""}>Read Access Token（v4，作为 Bearer）</option></select></div><div class="field"><label>密钥 / Token ${source?.has_secret ? "（已保存，留空保持不变）" : ""}</label><input name="secret" type="password" autocomplete="new-password" placeholder="${source?.has_secret ? "留空保持不变" : "填写对应认证方式的密钥"}"></div></div>
   <div class="row"><div class="field"><label>超时（毫秒）</label><input name="timeout_ms" type="number" min="1500" max="60000" value="${source?.timeout_ms ?? 5000}"></div><label class="meta" style="display:flex;gap:8px;align-items:center;min-width:180px"><input type="checkbox" name="enabled" ${source?.enabled === false ? "" : "checked"}> 启用这个 TMDB 源</label></div>
@@ -372,46 +371,4 @@ export function logsPage(logs: Array<{ id: number; kind: string; ref: string; st
     </form>
   </div>
   <div class="card">${rows ? `<table><thead><tr><th>时间</th><th>类型</th><th>对象</th><th>状态</th><th>耗时</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="note">暂无日志。</p>'}</div>`;
-}
-
-export function webhookBusPage(targets: Array<{ id: number; name: string; type: string; base_url: string; enabled: boolean; has_secret: boolean }>, csrf: string, publicBase: string): string {
-  const profiles: Record<string, { name: string; urlLabel: string; urlPlaceholder: string; secretRequired: boolean; secretLabel: string; secretPlaceholder: string; note: string }> = {
-    emby: { name: "Emby", urlLabel: "Emby 服务地址", urlPlaceholder: "http://192.168.1.10:8096", secretRequired: true, secretLabel: "Emby API 密钥", secretPlaceholder: "Emby 后台 → 高级 → API 密钥", note: "保存后，落盘时 Hub 调用 POST /Library/Refresh，并通过 X-Emby-Token 请求头提交 API 密钥。" },
-    jellyfin: { name: "Jellyfin", urlLabel: "Jellyfin 服务地址", urlPlaceholder: "http://192.168.1.10:8096", secretRequired: true, secretLabel: "Jellyfin API 密钥", secretPlaceholder: "Jellyfin 控制台 → 联网 → API 密钥", note: "保存后，落盘时 Hub 调用 POST /Library/Refresh，并通过 X-Emby-Token 请求头提交 API 密钥。" },
-    plex: { name: "Plex", urlLabel: "Plex 服务地址", urlPlaceholder: "http://192.168.1.10:32400", secretRequired: true, secretLabel: "Plex Token", secretPlaceholder: "粘贴 X-Plex-Token", note: "保存后，落盘时 Hub 先 GET /library/sections 获取分库，再逐个调用 /library/sections/{key}/refresh；鉴权使用 X-Plex-Token。" },
-    custom: { name: "自定义入库 Webhook", urlLabel: "Webhook 接收地址", urlPlaceholder: "", secretRequired: false, secretLabel: "", secretPlaceholder: "", note: "保存后，Hub 会向该地址 POST 原始 library.landed JSON（Content-Type: application/json），适合飞牛 fnOS 或脚本桥接，不需要密钥。" },
-  };
-  const fnosSample = JSON.stringify({ event: "library.landed", test: false, triggeredAt: "2026-12-24T09:30:00.000Z", items: [{ titleName: "流浪地球", seasonLabel: null, mediaType: "movie", tmdbId: 12345, year: 2019, newlyObtained: ["1"], landingDir: "/电影/科幻/流浪地球 (2019)", driveLabels: ["网盘 1"] }] }, null, 2);
-  const fnosExample = '<details style="margin:8px 0 12px"><summary style="cursor:pointer;font-weight:600">查看飞牛 fnOS 接入示例</summary><p class="note">飞牛 fnOS 可在「系统设置 → 系统通知 → Webhook 机器人」中配置接收；若使用通知机器人，可在脚本里把收到的 items 转成 fnOS 的 title/body。Hub 实际发送的请求为 POST，Content-Type: application/json，请求体示例：</p><pre style="overflow:auto;white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12px">' + escapeHtml(fnosSample) + '</pre><p class="note">自定义 Webhook 无需填写 API 密钥或 Token；如果接收端需要鉴权，可以把 token 放在 URL 查询参数里。</p></details>';
-  const types = ["emby", "jellyfin", "plex", "custom"];
-  const buildForm = (target: { id: number; name: string; type: string; base_url: string; enabled: boolean; has_secret: boolean } | null, type: string): string => {
-    const p = profiles[type] || profiles.emby;
-    const action = target ? "/admin/webhooks/" + target.id : "/admin/webhooks";
-    let html = '<form method="post" action="' + action + '" data-webhook-type="' + type + '">' + csrfInput(csrf) + '<input type="hidden" name="type" value="' + type + '">';
-    if (target) html += '<div class="split"><div><strong>' + escapeHtml(target.name) + '</strong> <span class="pill">' + escapeHtml(p.name) + '</span><div class="meta" style="word-break:break-all">' + escapeHtml(target.base_url) + '</div></div><span class="pill ' + (target.enabled ? "ok" : "bad") + '">' + (target.enabled ? "启用" : "停用") + '</span></div>';
-    html += '<div class="field"><label>名称</label><input name="name" value="' + (target ? escapeHtml(target.name) : "") + '" placeholder="例如 客厅 ' + escapeHtml(p.name) + '" required></div>';
-    html += '<div class="field"><label>' + escapeHtml(p.urlLabel) + '</label><input name="base_url" value="' + (target ? escapeHtml(target.base_url) : "") + '" placeholder="' + escapeHtml(p.urlPlaceholder) + '" required></div>';
-    if (p.secretRequired) html += '<div class="field"><label>' + escapeHtml(p.secretLabel) + '</label><input name="secret" type="password" autocomplete="new-password" placeholder="' + escapeHtml(target && target.has_secret ? "已保存，留空保持不变" : p.secretPlaceholder) + '"></div>';
-    html += '<p class="note">' + escapeHtml(p.note) + '</p>';
-    if (type === "custom") html += fnosExample;
-    html += '<label class="meta" style="display:flex;gap:8px;align-items:center;margin-bottom:14px"><input type="checkbox" name="enabled" ' + (target ? (target.enabled ? "checked" : "") : "checked") + '> 启用</label>';
-    html += '<div class="actions"><button class="btn primary" type="submit">' + (target ? "保存" : "添加 " + escapeHtml(p.name)) + '</button>';
-    if (target) html += '<button class="btn danger" type="submit" formaction="/admin/webhooks/' + target.id + '/delete" onclick="return confirm(\'删除这个 Webhook 目标？\')">删除</button>';
-    return html + '</div></form>';
-  };
-  const grouped = types.map((type) => {
-    const p = profiles[type]!;
-    const own = targets.filter((t) => t.type === type);
-    return '<section class="card" style="margin-bottom:16px"><div class="split"><div><h2 style="margin:0">' + escapeHtml(p.name) + ' <span class="pill">' + own.length + ' 个目标</span></h2><p class="note">' + escapeHtml(p.note) + '</p></div><button type="button" class="btn sm" data-webhook-add aria-label="添加 ' + escapeHtml(p.name) + '" title="添加 ' + escapeHtml(p.name) + '" style="font-size:18px;line-height:1;padding:4px 10px">＋</button></div>' +
-      (own.length ? own.map((t) => '<details class="card" style="margin-bottom:10px"><summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span><strong>' + escapeHtml(t.name) + '</strong> <span class="pill">' + escapeHtml(t.enabled ? "启用" : "停用") + '</span><span class="meta" style="margin-left:8px;word-break:break-all">' + escapeHtml(t.base_url) + '</span></span><span class="meta">点击展开编辑</span></summary><div style="margin-top:12px">' + buildForm(t, type) + '</div></details>').join("") : '<p class="note">这个类型还没有目标。</p>') +
-      '<div data-webhook-add-form hidden style="margin-top:12px">' + buildForm(null, type) + '</div></section>';
-  }).join("");
-  const addScript = '<script>document.addEventListener("click", function (event) { var button = event.target.closest("[data-webhook-add]"); if (!button) return; event.preventDefault(); event.stopPropagation(); var section = button.closest("section"); var form = section && section.querySelector("[data-webhook-add-form]"); if (!form) return; form.hidden = !form.hidden; if (!form.hidden) form.scrollIntoView({ block: "nearest" }); });</script>';
-  return '<div class="card" style="margin-bottom:18px"><h2 style="margin:0">外部库webhooks</h2><p class="note">Zora 落盘后调用一次总线，Hub 按目标类型分发：Emby / Jellyfin 触发全库刷新，Plex 逐分库刷新，自定义 Webhook 原样 POST library.landed JSON。同一种类型可以添加多个目标，每个目标都会分别触发，不限制每类只能一个。</p>' +
-    copyRow("总线地址", publicBase + "/webhook/library-landed", "hub-webhook-url") +
-    '<p class="note">请求头：<code>Authorization: Bearer 统一访问 Key</code>；请求体为 Zora 的 library.landed JSON。</p>' +
-    '<p class="note">说明：现有类型以及自定义 Webhook 不一定适配其他媒体库；如需要，可以自行修改代码，为自定义 Webhook 类型开发适配。</p>' +
-    '<p class="note">每个类型下已配置的目标默认折叠，点击目标标题展开编辑；点击类型右上角 + 按钮添加新目标。</p></div>' +
-    grouped + addScript;
-
 }
