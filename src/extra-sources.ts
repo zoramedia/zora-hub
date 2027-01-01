@@ -5,6 +5,9 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 function baseOf(row: SourceRow, fallback: string): string {
   return (row.base_url || fallback).trim().replace(/\/+$/, "");
 }
+function frameBase(row: SourceRow): string {
+  return baseOf(row, "https://framehdr.com").replace(/\/index\.php(?:\?.*)?$/i, "");
+}
 function text(value: string): string {
   return value.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
 }
@@ -26,12 +29,12 @@ function mergeCookies(...parts: string[]): string {
 
 const frameSessions = new Map<number, string>();
 async function frameLogin(row: SourceRow, username: string, password: string): Promise<string> {
-  const base = baseOf(row, "https://framehdr.com/index.php");
+  const base = frameBase(row);
   const init = await fetch(base + "/login.php", { headers: { "user-agent": UA }, signal: AbortSignal.timeout(row.timeout_ms || 30000) });
   let cookie = cookieFrom(init);
   const response = await fetch(base + "/login.php", {
     method: "POST", redirect: "manual",
-    headers: { "user-agent": UA, "content-type": "application/x-www-form-urlencoded", cookie },
+    headers: { "user-agent": UA, "content-type": "application/x-www-form-urlencoded", cookie, referer: base + "/login.php", origin: base },
     body: new URLSearchParams({ login_mode: "password", username, password, company_e84e2b: "", remember_me: "1" }).toString(),
     signal: AbortSignal.timeout(row.timeout_ms || 30000),
   });
@@ -39,7 +42,7 @@ async function frameLogin(row: SourceRow, username: string, password: string): P
   if (!cookie) throw new Error("帧影登录失败：未取得登录 Cookie");
   return cookie;
 }
-function pickFrameTitle(html: string, keyword: string, year: number): { id: string; title: string } | null {
+function frameCandidates(html: string, keyword: string): Array<{ id: string; title: string }> {
   const cards = [...html.matchAll(/location\.href='detail\.php\?id=(\d+)'/g)].map((m, i, all) => {
     const from = m.index ?? 0;
     const next = all[i + 1]?.index ?? html.length;
@@ -48,12 +51,9 @@ function pickFrameTitle(html: string, keyword: string, year: number): { id: stri
   });
   const norm = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   const k = norm(keyword);
-  const found = cards.find(c => norm(c.title).includes(k)) ?? cards.find(c => k.includes(norm(c.title))) ?? (cards.length ? cards[0] : null);
-  if (!found) return null;
-  if (year > 0) {
-    // results are usually sorted by relevance; keep the first title match (year is a soft signal).
-  }
-  return found;
+  const matched = cards.filter(c => norm(c.title).includes(k) || k.includes(norm(c.title)));
+  const seen = new Set<string>();
+  return (matched.length ? matched : cards).filter(c => { if (seen.has(c.id)) return false; seen.add(c.id); return true; }).slice(0, 6);
 }
 /** framehdr.com: authenticated HTML search, then read download links from the detail page. */
 export async function framehdrSearch(row: SourceRow, creds: { username?: string; password?: string }, req: MediaRequest): Promise<MediaReply> {
@@ -65,17 +65,18 @@ export async function framehdrSearch(row: SourceRow, creds: { username?: string;
     cookie = await frameLogin(row, creds.username, creds.password);
     frameSessions.set(row.id, cookie);
   }
-  const base = baseOf(row, "https://framehdr.com/index.php");
+  const base = frameBase(row);
   const searchRes = await fetch(base + "/search.php?q=" + encodeURIComponent(keyword), { headers: { "user-agent": UA, cookie }, signal: AbortSignal.timeout(row.timeout_ms || 30000) });
   if (!searchRes.ok) throw new Error("帧影搜索 HTTP " + searchRes.status);
-  const picked = pickFrameTitle(await searchRes.text(), keyword, typeof req.mediaContext?.year === "number" ? req.mediaContext.year : 0);
-  if (!picked) return { status: "ok", results: [] };
-  const detail = await fetch(base + "/detail.php?id=" + encodeURIComponent(picked.id), { headers: { "user-agent": UA, cookie }, signal: AbortSignal.timeout(row.timeout_ms || 30000) });
-  if (!detail.ok) throw new Error("帧影详情 HTTP " + detail.status);
-  const html = await detail.text();
-  const descriptions = [...html.matchAll(/class="link-description">([\s\S]*?)<\/div>/g)].map(m => text(m[1] ?? ""));
+  const candidates = frameCandidates(await searchRes.text(), keyword);
+  if (candidates.length === 0) return { status: "ok", results: [] };
   const hits: MediaHit[] = [];
   const seen = new Set<string>();
+  for (const picked of candidates) {
+  const detail = await fetch(base + "/detail.php?id=" + encodeURIComponent(picked.id), { headers: { "user-agent": UA, cookie }, signal: AbortSignal.timeout(row.timeout_ms || 30000) });
+  if (!detail.ok) continue;
+  const html = await detail.text();
+  const descriptions = [...html.matchAll(/class="link-description">([\s\S]*?)<\/div>/g)].map(m => text(m[1] ?? ""));
   const calls = html.matchAll(/copyToClipboard\(([^)]*)\)/g);
   let index = 0;
   for (const call of calls) {
@@ -96,6 +97,8 @@ export async function framehdrSearch(row: SourceRow, creds: { username?: string;
       const password = code || /[?&]code=([a-zA-Z0-9]+)/i.exec(url)?.[1] || undefined;
       seen.add(url); hits.push({ kind: "share", brand: "guangya", title, url, ...(password ? { password } : {}), upstream: "framehdr" });
     }
+  }
+  if (hits.length > 0) break;
   }
   return { status: "ok", results: hits };
 }
