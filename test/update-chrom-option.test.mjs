@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+const script = fileURLToPath(new URL("../skills/zora-install/update.sh", import.meta.url));
+const source = readFileSync(script, "utf8");
+
+test("hidden Chromium hub install option is accepted but absent from --help", () => {
+  const help = execFileSync("bash", [script, "--help"], { encoding: "utf8" });
+  assert.doesNotMatch(help, /chrom/i);
+  assert.match(source, /install-hub-chrom\|chrom\)/);
+  assert.match(source, /pengnanke\/zora-hub-chrom:latest/);
+  assert.match(source, /pengnanke\/zora-hub-chrom-arm:latest/);
+});
+
+test("hidden Chromium option is recognized by the argument parser", () => {
+  let stderr = "";
+  try {
+    execFileSync("bash", [script, "install-hub-chrom"], { encoding: "utf8", env: { ...process.env, ZORA_UPDATE_STATE_FILE: "/tmp/zora-update-chrom-no-state.env" }, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    stderr = String(error.stderr || "");
+  }
+  assert.match(stderr, /找不到安装信息/);
+  assert.doesNotMatch(stderr, /未知参数/);
+});
+
+test("existing Hub update path still defaults to the standard images", () => {
+  assert.match(source, /pengnanke\/zora-hub:latest/);
+  assert.match(source, /pengnanke\/zora-hub-arm:latest/);
+  assert.match(source, /if \[ "\$CHROM_HUB" = 1 \]; then hub_image="\$\(hub_chrom_image\)"; fi/);
+});

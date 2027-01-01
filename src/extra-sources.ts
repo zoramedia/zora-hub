@@ -1,3 +1,4 @@
+import type { BrowserContext, Page } from "playwright-core";
 import type { MediaHit, MediaReply, MediaRequest, SourceRow } from "./sources.js";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -104,37 +105,149 @@ export async function framehdrSearch(row: SourceRow, creds: { username?: string;
 }
 
 /** SeedHub (seedog.cc): HTML search -> detail page -> seed_id link page -> base64 magnet. */
+function seedogMoviePaths(html: string): string[] {
+  return [...html.matchAll(/href="(\/movies\/\d+)\/?"/g)].map(m => m[1]!).filter((v, i, all) => all.indexOf(v) === i).slice(0, 3);
+}
+function seedogDetailTitle(html: string, keyword: string): string {
+  return text(/<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html)?.[1] ?? keyword).replace(/^#\s*/, "").slice(0, 200) || keyword;
+}
+function seedogSeedPaths(html: string, limit: number): string[] {
+  return [...html.matchAll(/href="([^"]*[?&](?:amp;)?seed_id=\d+[^"]*)"/g)]
+    .map(m => decodeUrl(m[1]!))
+    .filter((seedPath, index, all) => all.indexOf(seedPath) === index)
+    .slice(0, limit);
+}
+function seedogPageMagnetUrls(html: string): string[] {
+  const urls = [...html.matchAll(/magnet:\?xt=[^\s<"]+/g)].map(match => match[0].replace(/&amp;/g, "&"));
+  const data = /\b(?:const|let|var)\s+data\s*=\s*["']([A-Za-z0-9+/_=-]+)["']/.exec(html);
+  if (data) {
+    try {
+      const decoded = Buffer.from(data[1]!.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8").trim();
+      if (decoded.startsWith("magnet:")) urls.push(decoded);
+    } catch { /* not a base64 magnet page */ }
+  }
+  return urls;
+}
+function addSeedogMagnets(hits: MediaHit[], seen: Set<string>, urls: string[], title: string): void {
+  for (const url of urls) {
+    const infoHash = /urn:btih:([0-9a-z]+)/i.exec(url)?.[1]?.toLowerCase();
+    if (!infoHash || seen.has(url)) continue;
+    seen.add(url); hits.push({ kind: "magnet", title, infoHash, upstream: "seedog" });
+  }
+}
+
+let seedogBrowserContext: Promise<BrowserContext> | null = null;
+let seedogBrowserQueue: Promise<unknown> = Promise.resolve();
+
+function seedogBrowserTask<T>(task: () => Promise<T>): Promise<T> {
+  const run = seedogBrowserQueue.then(task, task);
+  seedogBrowserQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function seedogChromiumContext(): Promise<BrowserContext> {
+  if (!seedogBrowserContext) {
+    seedogBrowserContext = (async () => {
+      const { chromium } = await import("playwright-core");
+      const browser = await chromium.launch({
+        executablePath: process.env.ZORA_HUB_CHROMIUM_PATH || "/usr/bin/chromium",
+        headless: false,
+        args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
+      });
+      const context = await browser.newContext({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1365, height: 900 } });
+      context.on("close", () => { seedogBrowserContext = null; });
+      return context;
+    })();
+    void seedogBrowserContext.catch(() => { seedogBrowserContext = null; });
+  }
+  return seedogBrowserContext;
+}
+
+async function seedogWaitForPage(page: Page, timeout: number): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const title = await page.title().catch(() => "");
+    if (title.includes("SeedHub")) return;
+    await page.waitForTimeout(1000);
+  }
+  throw new Error("SeedHub Cloudflare 验证超时");
+}
+
+async function seedogSearchChromium(row: SourceRow, keyword: string, timeout: number): Promise<MediaReply> {
+  const base = baseOf(row, "https://seedog.cc");
+  const context = await seedogChromiumContext();
+  const page = await context.newPage();
+  const navTimeout = Math.max(60000, timeout);
+  try {
+    await page.goto(base + "/s/" + encodeURIComponent(keyword) + "/", { waitUntil: "domcontentloaded", timeout: navTimeout });
+    await seedogWaitForPage(page, navTimeout);
+    const html = await page.content();
+    const links = seedogMoviePaths(html);
+    const details = async (paths: string[]): Promise<string[]> => {
+      const out: string[] = [];
+      for (let i = 0; i < paths.length; i += 4) {
+        const batch = await page.evaluate(async (urls: string[]) => Promise.all(urls.map(async (url) => {
+          try { const response = await fetch(url, { headers: { accept: "text/html" } }); return response.ok ? await response.text() : ""; }
+          catch { return ""; }
+        })), paths.slice(i, i + 4).map(path => new URL(path, base + "/").toString()));
+        out.push(...batch);
+      }
+      return out;
+    };
+    const detailHtml = await details(links);
+    const hits: MediaHit[] = [];
+    const seen = new Set<string>();
+    let seedBudget = 24;
+    const seedFetches: Array<{ url: string; title: string }> = [];
+    for (let i = 0; i < links.length; i += 1) {
+      const body = detailHtml[i] ?? "";
+      if (!body) continue;
+      const title = seedogDetailTitle(body, keyword);
+      addSeedogMagnets(hits, seen, seedogPageMagnetUrls(body), title);
+      const seedPaths = seedogSeedPaths(body, seedBudget);
+      seedBudget -= seedPaths.length;
+      for (const seedPath of seedPaths) seedFetches.push({ url: new URL(seedPath, base + "/").toString(), title });
+    }
+    const seedHtml: string[] = [];
+    for (let i = 0; i < seedFetches.length; i += 4) {
+      const batch = await page.evaluate(async (urls: string[]) => Promise.all(urls.map(async (url) => {
+        try { const response = await fetch(url, { headers: { accept: "text/html" } }); return response.ok ? await response.text() : ""; }
+        catch { return ""; }
+      })), seedFetches.slice(i, i + 4).map(item => item.url));
+      seedHtml.push(...batch);
+    }
+    for (let i = 0; i < seedFetches.length; i += 1) {
+      addSeedogMagnets(hits, seen, seedogPageMagnetUrls(seedHtml[i] ?? ""), seedFetches[i]!.title);
+    }
+    return { status: "ok", results: hits };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 export async function seedogSearch(row: SourceRow, req: MediaRequest): Promise<MediaReply> {
   const keyword = req.keyword.trim();
   if (!keyword) return { status: "fault", results: [], reason: "protocol" };
   const base = baseOf(row, "https://seedog.cc");
   const timeout = row.timeout_ms || 30000;
   const res = await fetch(base + "/s/" + encodeURIComponent(keyword) + "/", { headers: { "user-agent": UA, accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(timeout) });
-  if (res.status === 403) throw new Error("SeedHub 被 Cloudflare 验证拦截（HTTP 403）；请先在浏览器通过验证或使用已授权的 SeedHub 镜像");
+  if (res.status === 403) {
+    if (process.env.ZORA_HUB_CHROMIUM_PATH) return await seedogBrowserTask(() => seedogSearchChromium(row, keyword, timeout));
+    throw new Error("SeedHub 被 Cloudflare 验证拦截（HTTP 403）；请先在浏览器通过验证或使用已授权的 SeedHub 镜像");
+  }
   if (!res.ok) throw new Error("SeedHub 搜索 HTTP " + res.status);
   const html = await res.text();
-  const links = [...html.matchAll(/href="(\/movies\/\d+)\/?"/g)].map(m => m[1]!).filter((v, i, all) => all.indexOf(v) === i).slice(0, 3);
+  const links = seedogMoviePaths(html);
   const hits: MediaHit[] = [];
   const seen = new Set<string>();
   let seedBudget = 24;
-  const addMagnet = (url: string, title: string) => {
-    const infoHash = /urn:btih:([0-9a-z]+)/i.exec(url)?.[1]?.toLowerCase();
-    if (!infoHash || seen.has(url)) return;
-    seen.add(url); hits.push({ kind: "magnet", title, infoHash, upstream: "seedog" });
-  };
   for (const path of links) {
     const detail = await fetch(base + path, { headers: { "user-agent": UA, accept: "text/html" }, signal: AbortSignal.timeout(timeout) });
     if (!detail.ok) continue;
     const body = await detail.text();
-    const title = text(/<h1[^>]*>([\s\S]*?)<\/h1>/.exec(body)?.[1] ?? keyword).replace(/^#\s*/, "").slice(0, 200) || keyword;
-    // Older page versions embedded magnet links directly. Keep this path for compatibility.
-    for (const match of body.matchAll(/magnet:\?xt=[^\s<"]+/g)) addMagnet(match[0].replace(/&amp;/g, "&"), title);
-    // Current pages list magnets as /link_start/?seed_id=... links. Each of those
-    // pages holds the magnet as base64 in `const data = "...";`.
-    const seedPages = [...body.matchAll(/href="([^"]*[?&](?:amp;)?seed_id=\d+[^"]*)"/g)]
-      .map(m => decodeUrl(m[1]!))
-      .filter((seedPath, index, all) => all.indexOf(seedPath) === index)
-      .slice(0, seedBudget);
+    const title = seedogDetailTitle(body, keyword);
+    addSeedogMagnets(hits, seen, seedogPageMagnetUrls(body), title);
+    const seedPages = seedogSeedPaths(body, seedBudget);
     seedBudget -= seedPages.length;
     const pages: string[] = [];
     for (let i = 0; i < seedPages.length; i += 4) {
@@ -145,16 +258,7 @@ export async function seedogSearch(row: SourceRow, req: MediaRequest): Promise<M
         } catch { return ""; }
       })));
     }
-    for (const page of pages) {
-      for (const match of page.matchAll(/magnet:\?xt=[^\s<"]+/g)) addMagnet(match[0].replace(/&amp;/g, "&"), title);
-      const data = /\b(?:const|let|var)\s+data\s*=\s*["']([A-Za-z0-9+/_=-]+)["']/.exec(page);
-      if (data) {
-        try {
-          const decoded = Buffer.from(data[1]!.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8").trim();
-          if (decoded.startsWith("magnet:")) addMagnet(decoded, title);
-        } catch { /* not a base64 magnet page */ }
-      }
-    }
+    for (const page of pages) addSeedogMagnets(hits, seen, seedogPageMagnetUrls(page), title);
   }
   return { status: "ok", results: hits };
 }

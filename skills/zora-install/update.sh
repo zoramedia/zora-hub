@@ -149,6 +149,7 @@ detect_lan_ip() {
   printf '%s' "$ip"
 }
 
+CHROM_HUB=0
 if [ "$#" -gt 0 ]; then
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -156,6 +157,8 @@ if [ "$#" -gt 0 ]; then
     updater) MODE=updater ;;
     hub) MODE=hub ;;
     install-hub|add-hub) MODE=install-hub ;;
+    # Undocumented Chromium image variant; intentionally not listed in usage().
+    install-hub-chrom|chrom) CHROM_HUB=1; MODE=install-hub ;;
     *) fail "未知参数：$1（bash update.sh --help 查看用法）" ;;
   esac
 else
@@ -315,10 +318,25 @@ append_hub_install_guide() {
   chmod 600 "$HUB_INSTALL_DIR/ZORA-INSTALL-GUIDE.txt" 2>/dev/null || true
 }
 
+hub_chrom_image() {
+  case "$(uname -m)" in
+    aarch64|arm64) printf '%s' "pengnanke/zora-hub-chrom-arm:latest" ;;
+    *) printf '%s' "pengnanke/zora-hub-chrom:latest" ;;
+  esac
+}
+
 install_hub() {
   local default_dir hub_image hub_login_code hub_info envfile backup web_port current_port
   if [ "$HUB_INSTALLED" = 1 ]; then
-    info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（改为执行 Hub 更新）。"
+    if [ "$CHROM_HUB" = 1 ]; then
+      local chrom_image
+      chrom_image="$(hub_chrom_image)"
+      cp "$ZORA_HUB_INSTALL_DIR/.env" "$ZORA_HUB_INSTALL_DIR/.env.before-chrom-$(date +%Y%m%d-%H%M%S).bak" 2>/dev/null || true
+      set_env_value "$ZORA_HUB_INSTALL_DIR/.env" ZORA_HUB_IMAGE "$chrom_image" || fail "写入 ZORA_HUB_IMAGE 失败。"
+      info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（切换到 Chromium 版本：$chrom_image）"
+    else
+      info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（改为执行 Hub 更新）。"
+    fi
     update_hub
     return 0
   fi
@@ -373,6 +391,7 @@ install_hub() {
     aarch64|arm64) hub_image="pengnanke/zora-hub-arm:latest" ;;
     *) hub_image="pengnanke/zora-hub:latest" ;;
   esac
+  if [ "$CHROM_HUB" = 1 ]; then hub_image="$(hub_chrom_image)"; fi
 
   cat > "$HUB_INSTALL_DIR/docker-compose.yml" <<'ZORA_HUB_COMPOSE_YAML'
 name: zorahub
