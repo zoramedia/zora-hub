@@ -1,9 +1,9 @@
 import Fastify from "fastify";
 import formbody from "@fastify/formbody";
 import { Readable } from "node:stream";
-import { PORT, PUBLIC_BASE_URL } from "./config.js";
+import { PORT, PUBLIC_BASE_URL, ZORA_CONSOLE_SSO } from "./config.js";
 import { decryptJson, decryptText, encryptJson, encryptText, stableKadoIdentity, verifyPassword, randomToken, safeEqual } from "./crypto.js";
-import { getAccessKey, getSetting, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
+import { consumeLoginTicket, createLoginTicket, getAccessKey, getSetting, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
 import { chatWithGroup } from "./gateway.js";
 import { aggregateSearch, aggregateSubtitleFetch, aggregateSubtitleSearch, aggregatedManifest, CHANNELS, probeSource, storedCaps, tgChannelNames, type Channel, type MediaRequest, type SourceRow } from "./sources.js";
 import { normalizeTmdbSourceBase, probeTmdbSource, proxyTmdbRequest, proxyTmdbImageRequest, type TmdbSourceRow } from "./tmdb-proxy.js";
@@ -43,6 +43,13 @@ async function currentSession(request: import("fastify").FastifyRequest): Promis
 
 function setSessionCookie(reply: import("fastify").FastifyReply, sid: string): void {
   reply.header("set-cookie", `hub_session=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`);
+}
+
+/** Create a normal admin session (shared by password login and the Zora ticket flow). */
+async function issueAdminSession(reply: import("fastify").FastifyReply, adminId: number): Promise<void> {
+  const sid = randomToken(32);
+  await query("INSERT INTO hub_sessions (id, admin_id, expires_at) VALUES ($1, $2, strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'))", [sid, adminId]);
+  setSessionCookie(reply, sid);
 }
 
 function clearSessionCookie(reply: import("fastify").FastifyReply): void {
@@ -158,9 +165,52 @@ fastify.post("/login", async (request, reply) => {
   if (!admin || !verifyPassword(password, admin.password_hash)) {
     return reply.code(401).type("text/html; charset=utf-8").send(view.loginPage("用户名或密码不正确"));
   }
-  const sid = randomToken(32);
-  await query("INSERT INTO hub_sessions (id, admin_id, expires_at) VALUES ($1, $2, strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'))", [sid, admin.id]);
-  setSessionCookie(reply, sid);
+  await issueAdminSession(reply, admin.id);
+  return reply.redirect("/admin");
+});
+
+// ---------- Zora console auto-login (one-time ticket) ----------
+// Zora asks for a ticket with its unified access key (server-to-server); the
+// browser then redeems it here and receives a regular hub_session cookie.
+// This path never touches hub_admins.password_hash, so changing the admin
+// password does not break it.
+function zoraConsoleSsoDisabled(reply: import("fastify").FastifyReply) {
+  return reply.code(404).send({ error: { message: "not found" } });
+}
+
+async function ticketAuthorized(request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply): Promise<boolean> {
+  // Header only: never accept the access key from a URL query string here.
+  const header = String(request.headers.authorization || "");
+  const presented = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+  const expected = await getAccessKey();
+  if (!presented || !expected || !safeEqual(presented, expected)) {
+    reply.code(401).send({ error: { message: "invalid access key", type: "hub_auth_error" } });
+    return false;
+  }
+  return true;
+}
+
+fastify.post("/auth/zora/ticket", async (request, reply) => {
+  if (!ZORA_CONSOLE_SSO) return zoraConsoleSsoDisabled(reply);
+  if (!(await ticketAuthorized(request, reply))) return;
+  const issued = await createLoginTicket();
+  if (!issued) return reply.code(409).send({ error: { message: "hub admin is not initialized", type: "hub_sso_error" } });
+  await writeLog("auth", "zora.ticket", "ok", 0, { expiresAt: issued.expiresAt });
+  return reply.header("cache-control", "no-store").send(issued);
+});
+
+fastify.get("/auth/zora", async (request, reply) => {
+  if (!ZORA_CONSOLE_SSO) return reply.code(404).type("text/plain; charset=utf-8").send("not found");
+  const rawTicket = (request.query as Record<string, unknown> | undefined)?.ticket;
+  const ticket = (Array.isArray(rawTicket) ? String(rawTicket[0] ?? "") : String(rawTicket ?? "")).trim();
+  const adminId = ticket ? await consumeLoginTicket(ticket) : null;
+  reply.header("cache-control", "no-store").header("referrer-policy", "no-referrer");
+  if (adminId === null) {
+    await writeLog("auth", "zora.login", "failed", 0, { reason: "invalid_or_expired_ticket" });
+    return reply.code(401).type("text/html; charset=utf-8").send(view.consoleLoginFailedPage());
+  }
+  await issueAdminSession(reply, adminId);
+  await writeLog("auth", "zora.login", "ok", 0, { adminId });
   return reply.redirect("/admin");
 });
 

@@ -81,6 +81,10 @@ export function csrfInput(csrf: string): string {
   return `<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">`;
 }
 
+export function consoleLoginFailedPage(): string {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录链接已失效 · Zora Hub</title><style>${CSS}</style></head><body><div class="login-wrap"><div class="login-card"><h1>登录链接已失效</h1><p>这张自动登录票据无效、已使用或已过期。票据 60 秒内有效，且只能使用一次。</p><p class="note">请回到 Zora「设置 → 聚合网关」重新点击「打开聚合网关」。</p><a class="btn primary" style="width:100%;justify-content:center" href="/login">使用管理员密码登录</a></div></div></body></html>`;
+}
+
 export function copyRow(label: string, value: string, id: string): string {
   return `<div class="copy-row"><span class="meta" style="min-width:88px">${escapeHtml(label)}</span><span class="code" id="${escapeHtml(id)}">${escapeHtml(value)}</span><button type="button" class="btn sm" id="copy-${escapeHtml(id)}" onclick="hubCopy('${escapeHtml(id)}')">复制</button></div>`;
 }

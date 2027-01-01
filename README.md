@@ -175,6 +175,8 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 | `GET /img/*` | TMDB 图片代理（免 Key） |
 | `POST /webhook/library-landed` | 入库 Webhook 总线 |
 | `GET /health` | 健康检查（免 Key） |
+| `POST /auth/zora/ticket` | Zora「打开聚合网关」用：以 Bearer 统一访问 Key（仅请求头）领取 60 秒一次性登录票据 |
+| `GET /auth/zora?ticket=…` | 消费一次性票据，种下管理员会话 Cookie 并 302 到 `/admin`（Zora 自动登录用） |
 
 - 模型响应头带 `x-zora-hub-group` 与 `x-zora-hub-model`；链路全部失败返回 `502`（错误里带每次尝试的 `attempts`），没有启用模型返回 `503`。
 - 片源搜索响应 `status` 为 `ok` / `degraded` / `fault`，最多 500 条；单源默认最多 100 条、超时 20 秒。
@@ -185,8 +187,19 @@ Zora 会根据根地址和模型组路径自动拼接 `/v1/...`、`/connector`�
 
 - `CONFIG_ENCRYPTION_KEY` 经 SHA-256 派生 256 位密钥，用 AES-256-GCM 加密模型 API Key、片源凭据、TMDB 密钥、Webhook 密钥、统一访问 Key。
 - 管理员密码用 scrypt 哈希保存；后台会话随机生成、存 `hub_sessions`、有效期 7 天；修改类请求要求 `_csrf`。
+
+### Zora 免密跳转管理后台
+
+Zora「设置 → 聚合网关」的「打开聚合网关」使用一次性登录票据，不需要保存或输入 Hub 管理员密码，改了管理员密码也不影响：
+
+1. Zora 服务端用它保存的统一访问 Key 调 `POST /auth/zora/ticket`（`Authorization: Bearer <Key>`，只认请求头）。Hub 返回随机票据，数据库只存 SHA-256，**60 秒有效、只能用一次**。
+2. Zora 在浏览器新标签打开 `<Hub 地址>/auth/zora?ticket=…`。Hub 原子消费票据后建立普通的 `hub_sessions`（7 天）并 Set-Cookie，302 到 `/admin`。
+3. 票据失效、已使用或过期时返回 401 提示页，回 Zora 重新点一次即可。`/admin` 的写操作仍走原有 `_csrf` 校验。
+4. 轮换统一访问 Key 会清空未使用的票据；把 `.env` 的 `HUB_ZORA_SSO` 设为 `0` 可关闭这两个入口（Zora 端会提示升级/手动登录）。
+
+**统一访问 Key 现在等同于管理后台的信任根**（持有 Key 就能换到一个管理员会话），请像密码一样保管；泄漏时立即在「设置」轮换 Key。
 - 访问 Key 形如 `zh_…`，在「设置」页可轮换；轮换后旧 Key 立即失效，需要同步更新 Zora。
-- 数据表：`hub_admins`、`hub_sessions`、`hub_settings`、`hub_groups`、`hub_models`、`hub_group_models`、`hub_sources`、`hub_subtitle_refs`、`hub_tmdb_sources`、`hub_webhook_targets`、`hub_logs`。
+- 数据表：`hub_admins`、`hub_sessions`、`hub_login_tickets`、`hub_settings`、`hub_groups`、`hub_models`、`hub_group_models`、`hub_sources`、`hub_subtitle_refs`、`hub_tmdb_sources`、`hub_webhook_targets`、`hub_logs`。
 - 日志表不会自动清理，后台只显示最近 150 条；日志不会主动写密码 / Key / Token，但会保存上游错误摘要，数据库仍应按敏感数据管理。
 - SQLite 数据库默认在 `zorahub_appdata` 卷的 `/app/data/zora-hub.sqlite`（WAL 模式）；请按敏感数据管理并定期备份该卷。
 

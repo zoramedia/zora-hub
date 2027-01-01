@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { ADMIN_PASSWORD, ADMIN_USERNAME, DB_PATH, INITIAL_ACCESS_KEY } from "./config.js";
 import { decryptText, encryptJson, encryptText, hashPassword, randomToken } from "./crypto.js";
 
@@ -76,6 +77,14 @@ export async function initDb(): Promise<void> {
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
     );
+    CREATE TABLE IF NOT EXISTS hub_login_tickets (
+      ticket_hash TEXT PRIMARY KEY,
+      admin_id INTEGER NOT NULL REFERENCES hub_admins(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      consumed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+    CREATE INDEX IF NOT EXISTS hub_login_tickets_expires_idx ON hub_login_tickets(expires_at);
     CREATE TABLE IF NOT EXISTS hub_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
@@ -278,7 +287,39 @@ export async function getAccessKey(): Promise<string> {
 export async function rotateAccessKey(): Promise<string> {
   const next = "zh_" + randomToken(30);
   await setSetting("access.key", encryptText(next));
+  // Any ticket issued under the previous key must stop working immediately.
+  await query("DELETE FROM hub_login_tickets");
   return next;
+}
+
+const LOGIN_TICKET_TTL_MS = 60_000;
+
+function loginTicketHash(ticket: string): string {
+  return createHash("sha256").update(ticket).digest("hex");
+}
+
+/** Issue a short-lived, single-use console login ticket. Only its SHA-256 is stored. */
+export async function createLoginTicket(): Promise<{ ticket: string; expiresAt: string } | null> {
+  const admin = await one<{ id: number }>("SELECT id FROM hub_admins ORDER BY id LIMIT 1");
+  if (!admin) return null;
+  await query("DELETE FROM hub_login_tickets WHERE expires_at <= now() OR consumed_at IS NOT NULL");
+  const ticket = randomToken(32);
+  const expiresAt = new Date(Date.now() + LOGIN_TICKET_TTL_MS).toISOString();
+  await query(
+    "INSERT INTO hub_login_tickets (ticket_hash, admin_id, expires_at) VALUES ($1, $2, $3)",
+    [loginTicketHash(ticket), admin.id, expiresAt],
+  );
+  return { ticket, expiresAt };
+}
+
+/** Atomically consume a ticket. Returns the bound admin id, or null if missing/expired/used. */
+export async function consumeLoginTicket(ticket: string): Promise<number | null> {
+  if (!ticket || ticket.length > 200) return null;
+  const rows = await query<{ admin_id: number }>(
+    "UPDATE hub_login_tickets SET consumed_at = now() WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now() RETURNING admin_id",
+    [loginTicketHash(ticket)],
+  );
+  return rows[0] ? Number(rows[0].admin_id) : null;
 }
 
 export async function writeLog(kind: string, ref: string, status: string, latencyMs: number, detail: unknown): Promise<void> {

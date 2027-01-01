@@ -48,3 +48,6 @@ export const ADMIN_USERNAME = (process.env.HUB_ADMIN_USERNAME || "admin").trim()
 export const ADMIN_PASSWORD = process.env.HUB_ADMIN_PASSWORD || "";
 export const INITIAL_ACCESS_KEY = process.env.HUB_ACCESS_KEY || "";
 export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+
+// Zora -> Hub console auto-login (one-time ticket). Set HUB_ZORA_SSO=0 to disable.
+export const ZORA_CONSOLE_SSO = process.env.HUB_ZORA_SSO !== "0";
