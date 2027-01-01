@@ -3,10 +3,11 @@ import { ProxyAgent } from "undici";
 import { decryptJson, encryptJson } from "./crypto.js";
 import { query, one } from "./db.js";
 import { proxyTmdbRequest } from "./tmdb-proxy.js";
+import { framehdrSearch, seedogSearch } from "./extra-sources.js";
 
 export const CHANNELS = ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "apibay" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian";
+export type SourceType = "zora_connector" | "pansou" | "prowlarr" | "kiteyuan" | "apibay" | "haisou" | "tg" | "gy" | "mukaku" | "re0" | "dian" | "framehdr" | "seedog";
 export type FaultReason = "upstream" | "timeout" | "rate_limited" | "auth" | "protocol" | "unsupported_context" | "no_source" | "truncated";
 
 export interface SourceRow {
@@ -1635,6 +1636,8 @@ export async function sourceSearch(row: SourceRow, req: MediaRequest): Promise<M
     else if (row.type === "mukaku") reply = await mukakuSearch(row, creds, req);
     else if (row.type === "re0") reply = await re0Search(row, creds, req);
     else if (row.type === "dian") reply = await dianSearch(row, creds, req);
+    else if (row.type === "framehdr") reply = await framehdrSearch(row, creds, req);
+    else if (row.type === "seedog") reply = await seedogSearch(row, req);
     else reply = replyFault("protocol");
     if (reply.status !== "fault") {
       const filtered = reply.results.filter((hit) => validHit(hit, req.channels));
@@ -1663,6 +1666,8 @@ const TYPE_CAPS: Record<SourceType, { media: Channel[]; subtitles: "none" | "tex
   mukaku: { media: ["115", "magnet"], subtitles: "none" },
   re0: { media: ["115", "magnet"], subtitles: "none" },
   dian: { media: ["115", "magnet"], subtitles: "none" },
+  framehdr: { media: ["115", "guangya", "magnet"], subtitles: "none" },
+  seedog: { media: ["magnet"], subtitles: "none" },
 };
 
 export interface SourceCaps { media: Channel[]; subtitles: "none" | "text-v1"; episode?: boolean; subtitleEpisode?: boolean }
@@ -1766,6 +1771,20 @@ export async function probeSource(row: SourceRow): Promise<{ ok: boolean; messag
       const caps: SourceCaps = { ...TYPE_CAPS.dian };
       await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
       return { ok: true, message: "癫影检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "framehdr") {
+      const reply = await framehdrSearch(row, creds, { keyword: "沙丘" });
+      if (reply.status === "fault") throw new Error("帧影检测失败");
+      const caps: SourceCaps = { ...TYPE_CAPS.framehdr };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "帧影检测通过", caps, latencyMs: Date.now() - started };
+    }
+    if (row.type === "seedog") {
+      const reply = await seedogSearch(row, { keyword: "沙丘" });
+      if (reply.status === "fault") throw new Error("SeedHub 检测失败");
+      const caps: SourceCaps = { ...TYPE_CAPS.seedog };
+      await query("UPDATE hub_sources SET capabilities = $2, last_status = 'ok', last_error = NULL, last_latency_ms = $3, last_checked_at = now() WHERE id = $1", [row.id, JSON.stringify(caps), Date.now() - started]);
+      return { ok: true, message: "SeedHub 检测通过", caps, latencyMs: Date.now() - started };
     }
     if (row.type === "apibay") {
       // Health check per the Apibay integration doc: q=test&cat=0 with a 5 second cap.

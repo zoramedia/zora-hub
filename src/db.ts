@@ -201,6 +201,8 @@ export async function initDb(): Promise<void> {
   const tmdbColumns = new Set((sqlite.prepare("PRAGMA table_info(hub_tmdb_sources)").all() as { name: string }[]).map((c) => c.name));
   if (!tmdbColumns.has("image_base_url")) sqlite.exec("ALTER TABLE hub_tmdb_sources ADD COLUMN image_base_url TEXT");
 
+  // Hide the official host from every admin label; the stored upstream URL is unchanged.
+  await query("UPDATE hub_tmdb_sources SET name = 'Zora 官方 TMDB' WHERE name LIKE 'Zora 官方 TMDB · %' AND base_url LIKE '%zoramedia.top%';");
   const admins = await query<{ count: number }>("SELECT count(*) AS count FROM hub_admins");
   if (Number(admins[0]?.count ?? 0) === 0) {
     if (!ADMIN_PASSWORD) throw new Error("HUB_ADMIN_PASSWORD is required for first start");
@@ -262,7 +264,7 @@ export async function initDb(): Promise<void> {
     if (Number(tmdbCount?.count ?? 0) === 0) {
       await query(
         "INSERT INTO hub_tmdb_sources (name, base_url, image_base_url, credential_type, secret_enc, enabled, timeout_ms, sort_order) VALUES ($1,$2,$3,$4,$5,1,$6,0)",
-        ["Zora 官方 TMDB · www.zoramedia.top", "https://www.zoramedia.top/3", null, "none", null, 8000],
+        ["Zora 官方 TMDB", "https://www.zoramedia.top/3", null, "none", null, 8000],
       );
     }
     await setSetting("migration.default_tmdb_source_v1", "1");
@@ -330,4 +332,32 @@ export async function writeLog(kind: string, ref: string, status: string, latenc
   } catch (error) {
     console.error("[hub] log write failed", error);
   }
+}
+
+
+export const LOG_AUTO_CLEANUP_ENABLED_KEY = "logs.auto_cleanup_enabled";
+export const LOG_AUTO_CLEANUP_DAYS_KEY = "logs.auto_cleanup_days";
+export const LOG_AUTO_CLEANUP_LAST_KEY = "logs.auto_cleanup_last";
+
+/** Default: enabled, delete logs older than 7 days. */
+export async function getLogRetentionConfig(): Promise<{ enabled: boolean; days: number }> {
+  const [enabled, days] = await Promise.all([getSetting(LOG_AUTO_CLEANUP_ENABLED_KEY), getSetting(LOG_AUTO_CLEANUP_DAYS_KEY)]);
+  const parsed = Number(days);
+  return { enabled: enabled !== "0", days: Number.isFinite(parsed) ? Math.max(1, Math.min(365, Math.round(parsed))) : 7 };
+}
+
+export async function cleanupOldLogs(nowMs = Date.now()): Promise<number> {
+  const config = await getLogRetentionConfig();
+  if (!config.enabled) return 0;
+  const cutoff = new Date(nowMs - config.days * 24 * 60 * 60 * 1000).toISOString();
+  const removed = await query<{ id: number }>("DELETE FROM hub_logs WHERE created_at < $1 RETURNING id", [cutoff]);
+  return removed.length;
+}
+
+export async function cleanupOldLogsIfDue(nowMs = Date.now()): Promise<number> {
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  if ((await getSetting(LOG_AUTO_CLEANUP_LAST_KEY)) === day) return 0;
+  const removed = await cleanupOldLogs(nowMs);
+  await setSetting(LOG_AUTO_CLEANUP_LAST_KEY, day);
+  return removed;
 }

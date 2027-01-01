@@ -451,6 +451,7 @@ EOF
   set_env_value "$envfile" ZORA_HUB_USE_MODELS 1 || fail "写入 ZORA_HUB_USE_MODELS 失败。"
   set_env_value "$envfile" ZORA_HUB_USE_SOURCES 1 || fail "写入 ZORA_HUB_USE_SOURCES 失败。"
   set_env_value "$envfile" ZORA_HUB_USE_TMDB 1 || fail "写入 ZORA_HUB_USE_TMDB 失败。"
+  set_env_value "$envfile" ZORA_HUB_ENABLED 1 || fail "写入 ZORA_HUB_ENABLED 失败。"
   chmod 600 "$envfile" 2>/dev/null || true
   ok "已自动把 Hub 地址、统一访问 Key 和三个开关写入 Zora 配置。"
   info "正在重启 Zora Web 让聚合网关配置生效 ..."

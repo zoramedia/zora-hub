@@ -3,7 +3,7 @@ import formbody from "@fastify/formbody";
 import { Readable } from "node:stream";
 import { PORT, PUBLIC_BASE_URL, ZORA_CONSOLE_SSO } from "./config.js";
 import { decryptJson, decryptText, encryptJson, encryptText, stableKadoIdentity, verifyPassword, randomToken, safeEqual } from "./crypto.js";
-import { consumeLoginTicket, createLoginTicket, getAccessKey, getSetting, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
+import { cleanupOldLogsIfDue, consumeLoginTicket, createLoginTicket, getAccessKey, getLogRetentionConfig, getSetting, initDb, one, query, rotateAccessKey, setSetting, writeLog } from "./db.js";
 import { chatWithGroup } from "./gateway.js";
 import { aggregateSearch, aggregateSubtitleFetch, aggregateSubtitleSearch, aggregatedManifest, CHANNELS, probeSource, storedCaps, tgChannelNames, type Channel, type MediaRequest, type SourceRow } from "./sources.js";
 import { normalizeTmdbSourceBase, probeTmdbSource, proxyTmdbRequest, proxyTmdbImageRequest, type TmdbSourceRow } from "./tmdb-proxy.js";
@@ -465,9 +465,9 @@ async function readSourceProxies(): Promise<SourceProxy[]> {
   } catch { return []; }
 }
 
-const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "apibay", "haisou", "tg", "gy", "mukaku", "re0", "dian"] as const;
+const HUB_SOURCE_TYPES = ["pansou", "prowlarr", "kiteyuan", "apibay", "haisou", "tg", "gy", "mukaku", "re0", "dian", "framehdr", "seedog"] as const;
 type HubSourceType = (typeof HUB_SOURCE_TYPES)[number];
-const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影" };
+const HUB_SOURCE_LABELS: Record<HubSourceType, string> = { pansou: "PanSou", prowlarr: "Prowlarr", kiteyuan: "纸鸢磁力", apibay: "TPB (Apibay)", haisou: "海搜", tg: "TG 频道", gy: "观影", mukaku: "不太灵", re0: "RE0", dian: "癫影", framehdr: "帧影", seedog: "SeedHub" };
 
 function isHubSourceType(value: string): value is HubSourceType {
   return (HUB_SOURCE_TYPES as readonly string[]).includes(value);
@@ -495,6 +495,8 @@ function sourceFormView(source: SourceRow) {
     has_re0_access: typeof creds.re0AccessToken === "string" && creds.re0AccessToken !== "",
     has_re0_refresh: typeof creds.re0RefreshToken === "string" && creds.re0RefreshToken !== "",
     auto_unlock: creds.autoUnlock === true,
+    framehdr_username: typeof creds.username === "string" ? creds.username : "",
+    has_framehdr_password: typeof creds.password === "string" && creds.password !== "",
     dian_email: typeof creds.dianEmail === "string" ? creds.dianEmail : "",
     has_dian_password: typeof creds.dianPassword === "string" && creds.dianPassword !== "",
     has_dian_cookie: typeof creds.dianCookie === "string" && creds.dianCookie !== "",
@@ -532,6 +534,8 @@ function sourceBaseInput(body: Record<string, unknown>, type: HubSourceType): st
   if (type === "mukaku") return field(body, "mukaku_url");
   if (type === "re0") return field(body, "re0_url");
   if (type === "dian") return field(body, "dian_url");
+  if (type === "framehdr") return field(body, "framehdr_url") || "https://framehdr.com/index.php";
+  if (type === "seedog") return field(body, "seedog_url") || "https://seedog.cc";
   if (type === "apibay") return field(body, "apibay_url");
   return field(body, "kiteyuan_url");
 }
@@ -539,7 +543,7 @@ function sourceBaseInput(body: Record<string, unknown>, type: HubSourceType): st
 function normalizeSourceBase(raw: string, type: HubSourceType): string | null {
   let value = raw.trim();
   if (!value) return null;
-  if (["pansou", "gy", "mukaku", "re0", "dian", "apibay"].includes(type) && !value.includes("://")) value = "https://" + value;
+  if (["pansou", "gy", "mukaku", "re0", "dian", "apibay", "framehdr", "seedog"].includes(type) && !value.includes("://")) value = "https://" + value;
   try {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return null;
@@ -595,14 +599,18 @@ function buildSourceCredentials(type: HubSourceType, body: Record<string, unknow
     return { creds: { channels: channels.join("\n"), ...(proxy ? { proxy } : {}) } };
   }
   if (type === "gy") {
-    const uIn = field(body, "gy_username") || (typeof existing.username === "string" ? existing.username : "");
-    const pIn = String(body.gy_password || "") || (typeof existing.password === "string" ? existing.password : "");
     const cIn = String(body.gy_cookie || "").trim() || (typeof existing.gyCookie === "string" ? existing.gyCookie : "");
-    if (!cIn && (!uIn || !pIn)) return { error: "请填写观影账号密码，或粘贴已登录的观影 Cookie" };
-    const proxy = normalizeSourceProxyUrl(String(body.gy_proxy || "")) || "";
-    if (String(body.gy_proxy || "").trim() && !proxy) return { error: "观影代理地址无效" };
-    return { creds: { username: uIn, password: pIn, ...(cIn ? { gyCookie: cIn } : {}), ...(proxy ? { proxy } : {}) } };
+    if (!cIn) return { error: "请填写观影 Cookie（必填）" };
+    return { creds: { gyCookie: cIn } };
   }
+  if (type === "framehdr") {
+    const username = field(body, "framehdr_username") || (typeof existing.username === "string" ? existing.username : "");
+    const password = String(body.framehdr_password || "") || (typeof existing.password === "string" ? existing.password : "");
+    if (!username) return { error: "请填写帧影账号" };
+    if (!password) return { error: "请填写帧影密码" };
+    return { creds: { username, password } };
+  }
+  if (type === "seedog") return { creds: {} };
   if (type === "mukaku") {
     const token = String(body.mukaku_token || "").trim() || (typeof existing.mukakuToken === "string" ? existing.mukakuToken : "");
     if (!token) return { error: "请填写不太灵 access_token" };
@@ -657,10 +665,10 @@ fastify.post("/admin/sources", async (request, reply) => {
   const name = HUB_SOURCE_LABELS[type] + " · " + host;
   let slug = makeSourceSlug(type);
   while (await one("SELECT 1 FROM hub_sources WHERE slug = $1", [slug])) slug = makeSourceSlug(type);
-  const sourceTimeoutMs = type === "gy" || type === "mukaku" || type === "re0" || type === "dian" ? 30000 : 20000;
+  const sourceTimeoutMs = type === "gy" || type === "mukaku" || type === "re0" || type === "dian" || type === "framehdr" || type === "seedog" ? 30000 : 20000;
   await query(
     "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7,100,(SELECT COALESCE(max(sort_order), -1) + 1 FROM hub_sources))",
-    [slug, name, type, baseUrl, encryptJson(built.creds), type === "kiteyuan" ? built.enabled === true : true, sourceTimeoutMs],
+    [slug, name, type, baseUrl, encryptJson(built.creds), boolField(body, "enabled"), sourceTimeoutMs],
   );
   return redirect(reply, "/admin/sources", { msg: "片源已添加" });
 });
@@ -680,7 +688,7 @@ fastify.post("/admin/sources/:id", async (request, reply) => {
   const existingCreds = type === existing.type ? decryptJson<Record<string, unknown>>(existing.credentials_enc, {}) : {};
   const built = buildSourceCredentials(type, body, existingCreds);
   if (built.error || !built.creds) return redirect(reply, `/admin/sources/${id}`, { err: built.error || "凭据填写不完整" });
-  const enabled = type === "kiteyuan" ? built.enabled === true : existing.enabled;
+  const enabled = boolField(body, "enabled");
   await query(
     "UPDATE hub_sources SET type=$2, base_url=$3, credentials_enc=$4, enabled=$5, capabilities=NULL, updated_at=now() WHERE id=$1",
     [id, type, baseUrl, encryptJson(built.creds), enabled],
@@ -779,7 +787,7 @@ fastify.post("/admin/tmdb/:id", async (request, reply) => {
   if (!existing) return redirect(reply, "/admin/tmdb", { err: "TMDB 源不存在" });
   const body = (request.body || {}) as Record<string, unknown>;
   const input = tmdbInput(body);
-  const baseUrl = normalizeTmdbSourceBase(input.baseUrlRaw);
+  const baseUrl = input.baseUrlRaw ? normalizeTmdbSourceBase(input.baseUrlRaw) : existing.base_url;
   if (!input.name || !baseUrl) return redirect(reply, `/admin/tmdb/${id}`, { err: "请填写名称和有效的 http(s) Base URL" });
   if (input.imageBaseUrlRaw && !normalizeTmdbImageSourceBase(input.imageBaseUrlRaw)) return redirect(reply, `/admin/tmdb/${id}`, { err: "图片 Base URL 必须是有效的 http(s) 地址" });
   const imageBaseUrl = input.imageBaseUrlRaw ? normalizeTmdbImageSourceBase(input.imageBaseUrlRaw) : null;
@@ -839,8 +847,37 @@ fastify.post("/admin/settings/proxies", async (request, reply) => {
 });
 
 fastify.get("/admin/logs", async (request, reply) => {
-  const logs = await query<{ id: number; kind: string; ref: string; status: string; latency_ms: number; detail: string; created_at: string }>("SELECT * FROM hub_logs ORDER BY id DESC LIMIT 150");
-  return reply.type("text/html; charset=utf-8").send(view.layout("调用日志", "logs", view.logsPage(logs), { admin: request.hubAdmin?.username }));
+  const [logs, retention] = await Promise.all([
+    query<{ id: number; kind: string; ref: string; status: string; latency_ms: number; detail: string; created_at: string }>("SELECT * FROM hub_logs ORDER BY id DESC LIMIT 150"),
+    getLogRetentionConfig(),
+  ]);
+  return reply.type("text/html; charset=utf-8").send(view.layout("调用日志", "logs", view.logsPage(logs, request.hubSid || "", retention), { admin: request.hubAdmin?.username, ...flashFromQuery(request) }));
+});
+
+function validLogDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value + "T00:00:00.000Z")) && new Date(value + "T00:00:00.000Z").toISOString().slice(0,10) === value;
+}
+
+fastify.post("/admin/logs/delete", async (request, reply) => {
+  const body = (request.body || {}) as Record<string, unknown>;
+  const from = field(body, "from");
+  const to = field(body, "to");
+  if (!validLogDate(from) || !validLogDate(to)) return redirect(reply, "/admin/logs", { err: "请选择有效的开始和结束日期" });
+  if (from > to) return redirect(reply, "/admin/logs", { err: "开始日期不能晚于结束日期" });
+  const fromIso = from + "T00:00:00.000Z";
+  const toIso = new Date(Date.parse(to + "T00:00:00.000Z") + 24 * 60 * 60 * 1000).toISOString();
+  const removed = await query<{ id: number }>("DELETE FROM hub_logs WHERE created_at >= $1 AND created_at < $2 RETURNING id", [fromIso, toIso]);
+  return redirect(reply, "/admin/logs", { msg: "已删除 " + removed.length + " 条日志" });
+});
+
+fastify.post("/admin/logs/retention", async (request, reply) => {
+  const body = (request.body || {}) as Record<string, unknown>;
+  const rawDays = Number(field(body, "days") || "7");
+  const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(365, Math.round(rawDays))) : 7;
+  await setSetting("logs.auto_cleanup_enabled", boolField(body, "enabled") ? "1" : "0");
+  await setSetting("logs.auto_cleanup_days", String(days));
+  const removed = boolField(body, "enabled") ? await cleanupOldLogsIfDue() : 0;
+  return redirect(reply, "/admin/logs", { msg: "自动清理配置已保存" + (removed ? "，已清理 " + removed + " 条旧日志" : "") });
 });
 
 // ---------- OpenAI-compatible gateway ----------
@@ -1034,6 +1071,9 @@ try {
   await initDb();
   await fastify.listen({ port: PORT, host: "0.0.0.0" });
   console.log("[hub] listening on", PORT);
+  void cleanupOldLogsIfDue().catch(() => {});
+  const cleanupTimer = setInterval(() => { void cleanupOldLogsIfDue().catch(() => {}); }, 60 * 60 * 1000);
+  cleanupTimer.unref?.();
 } catch (error) {
   console.error(error);
   process.exit(1);
