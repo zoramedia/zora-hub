@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Zora 第二种安装方式：一行命令的远程镜像安装脚本（不需要源码、不本地构建）。
-# 用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
+# 用法：bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
 # 也支持：curl -sSLf ... | bash（会用 /dev/tty 交互）
 #
 # 可用环境变量（适合自动化 / 无交互）：
@@ -41,7 +41,7 @@ have()    { command -v "$1" >/dev/null 2>&1; }
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'HELP'
 Zora 一键安装脚本（远程镜像版）
-用法：bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
+用法：bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
 会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐）。选择一起安装时会先部署 Hub，再把地址、统一访问 Key 和开关自动写入 Zora（开箱即用 MVP）。
 没选 Hub 也完全可以：以后运行安装目录里的 update.sh，它会检测未安装并提供补装 Hub 的选项。
 安装结束会打印完整安装记录和更新说明的文件位置。
@@ -51,8 +51,8 @@ HELP
   exit 0
 fi
 
-UPDATE_SCRIPT_URL="${ZORA_UPDATE_SCRIPT_URL:-https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/update.sh}"
-UPGRADE_DOC_URL="${ZORA_UPGRADE_DOC_URL:-https://raw.githubusercontent.com/zoramedia/zora-hub/main/UPGRADE.md}"
+UPDATE_SCRIPT_URL="${ZORA_UPDATE_SCRIPT_URL:-https://pay.zoramedia.top/skills/zora-install/update.sh}"
+UPGRADE_DOC_URL="${ZORA_UPGRADE_DOC_URL:-https://pay.zoramedia.top/skills/zora-install/UPGRADE.md}"
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t zora-install.XXXXXX)"
 cleanup_tmp() { [ -n "${TMP_DIR:-}" ] && rm -rf "$TMP_DIR"; }
 trap cleanup_tmp EXIT
@@ -694,7 +694,7 @@ cat <<EOF
   - Zora Web：Zora →「设置 → 软件更新」→「检查更新」→「立即更新到 latest」。
   - Updater / Hub：bash "$INSTALL_DIR/update.sh"（不带参数同时更新 updater 与已安装的 Hub；没装 Hub 时会提供安装选项）。
     也支持：bash "$INSTALL_DIR/update.sh" updater  或  bash "$INSTALL_DIR/update.sh" hub
-  - 完整更新说明：$INSTALL_DIR/UPGRADE.md（也可以在线看 GitHub zoramedia/zora-hub 的 UPGRADE.md）
+  - 完整更新说明：$INSTALL_DIR/UPGRADE.md（在线版：$UPGRADE_DOC_URL）
 
 后续常用：
   cd "$INSTALL_DIR" && docker compose logs -f web
@@ -750,7 +750,7 @@ fi
 if write_upgrade_doc "$INSTALL_DIR/UPGRADE.md"; then
   ok "更新说明已保存：$INSTALL_DIR/UPGRADE.md"
 else
-  warn "更新说明下载失败；可在 GitHub 查看 zoramedia/zora-hub 的 UPGRADE.md。"
+  warn "更新说明下载失败；可稍后从 $UPGRADE_DOC_URL 下载到 $INSTALL_DIR/UPGRADE.md。"
 fi
 
 

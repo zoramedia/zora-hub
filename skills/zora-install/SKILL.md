@@ -26,7 +26,7 @@ description: >-
 > **第二种方式：终端脚本。** 用户如果不在 AI 对话里，也可以直接在 Linux 终端运行同目录的 [`install.sh`](./install.sh)：
 >
 > ```bash
-> bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
+> bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
 > ```
 >
 > 脚本会交互询问同样的问题并自动完成安装。用户是把本文件交给 AI 时，继续按本文执行。

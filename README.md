@@ -71,7 +71,7 @@ docker compose down                           # 停止（保留数据卷）
 不想经过 AI，也可以直接在 Linux 服务器终端运行：
 
 ```bash
-bash -c "$(curl -sSLf https://raw.githubusercontent.com/zoramedia/zora-hub/main/skills/zora-install/install.sh)"
+bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
 ```
 
 脚本会检查 Linux amd64/arm64 + Docker，先问是否一起安装 Zora Hub（推荐），再问目录、端口和密码，纯拉取远程镜像并验证。一起安装时会**先起 Hub**（用可访问的局域网 IP+端口），再把 Hub 地址、统一访问 Key、模型组 v1 和三个开关自动写入 Zora 的 `.env`，无需手工填「聚合网关」：装好即 MVP 可用。完整安装信息（含访问密码、Hub 地址和统一 Key）保存到 `$INSTALL_DIR/ZORA-INSTALL-GUIDE.txt`。`update.sh` 会同时下载到 `$INSTALL_DIR/update.sh`（Hub 目录也有一个副本）。脚本源码在 [`skills/zora-install/install.sh`](./skills/zora-install/install.sh)，支持的环境变量见文件头部。
