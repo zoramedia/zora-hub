@@ -277,7 +277,7 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
   </fieldset>
   <fieldset data-source-fields="gy" style="border:0;padding:0;margin:0;${type === "gy" ? "" : ";display:none"}">
     <div class="field"><label>观影站点地址</label><input name="gy_url" value="${type === "gy" ? escapeHtml(source?.base_url || "") : ""}" placeholder="http://example.com" inputmode="url"></div>
-    <div class="field"><label>观影 Cookie（必填）</label><input name="gy_cookie" type="password" required placeholder="${source?.has_gy_cookie ? "已设置（留空保持不变）" : "浏览器登录后的 Cookie"}" autocomplete="off"></div>
+    <div class="field"><label>观影 Cookie（必填）</label><input name="gy_cookie" type="password" ${source?.has_gy_cookie ? "" : "required"} placeholder="${source?.has_gy_cookie ? "已设置（留空保持不变）" : "浏览器登录后的 Cookie"}" autocomplete="off"></div>
     <p class="note">在浏览器登录观影站点后复制 Cookie 粘贴到这里。仅使用观影站点地址和 Cookie。</p>
   </fieldset>
 
@@ -317,7 +317,7 @@ export function sourceFormPage(source: { id?: number; name?: string; type?: stri
   <div class="actions" style="margin-top:16px"><button class="btn primary" type="submit">${isNew ? "添加片源" : "保存片源"}</button><a class="btn ghost" href="/admin/sources">取消</a></div>
   <script>
     function hubSyncPanSouMode(){var m=document.getElementById("pansouMode");if(!m)return;var v=m.value;document.querySelectorAll("[data-pansou-auth]").forEach(function(el){el.style.display=el.getAttribute("data-pansou-auth")===v?"block":"none";});}
-    function hubSyncSourceType(){var s=document.getElementById("sourceType");if(!s)return;var t=s.value;document.querySelectorAll("[data-source-fields]").forEach(function(el){el.style.display=el.getAttribute("data-source-fields")===t?"block":"none";});}
+    function hubSyncSourceType(){var s=document.getElementById("sourceType");if(!s)return;var t=s.value;document.querySelectorAll("[data-source-fields]").forEach(function(el){var on=el.getAttribute("data-source-fields")===t;el.style.display=on?"block":"none";el.disabled=!on;});}
     hubSyncSourceType(); hubSyncPanSouMode();
   </script>
   </form></div>`;

@@ -103,28 +103,57 @@ export async function framehdrSearch(row: SourceRow, creds: { username?: string;
   return { status: "ok", results: hits };
 }
 
-/** SeedHub (seedog.cc): HTML search + detail-page magnet links. */
+/** SeedHub (seedog.cc): HTML search -> detail page -> seed_id link page -> base64 magnet. */
 export async function seedogSearch(row: SourceRow, req: MediaRequest): Promise<MediaReply> {
   const keyword = req.keyword.trim();
   if (!keyword) return { status: "fault", results: [], reason: "protocol" };
   const base = baseOf(row, "https://seedog.cc");
-  const res = await fetch(base + "/s/" + encodeURIComponent(keyword) + "/", { headers: { "user-agent": UA, accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(row.timeout_ms || 30000) });
+  const timeout = row.timeout_ms || 30000;
+  const res = await fetch(base + "/s/" + encodeURIComponent(keyword) + "/", { headers: { "user-agent": UA, accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(timeout) });
   if (res.status === 403) throw new Error("SeedHub 被 Cloudflare 验证拦截（HTTP 403）；请先在浏览器通过验证或使用已授权的 SeedHub 镜像");
   if (!res.ok) throw new Error("SeedHub 搜索 HTTP " + res.status);
   const html = await res.text();
   const links = [...html.matchAll(/href="(\/movies\/\d+)\/?"/g)].map(m => m[1]!).filter((v, i, all) => all.indexOf(v) === i).slice(0, 3);
   const hits: MediaHit[] = [];
   const seen = new Set<string>();
+  let seedBudget = 24;
+  const addMagnet = (url: string, title: string) => {
+    const infoHash = /urn:btih:([0-9a-z]+)/i.exec(url)?.[1]?.toLowerCase();
+    if (!infoHash || seen.has(url)) return;
+    seen.add(url); hits.push({ kind: "magnet", title, infoHash, upstream: "seedog" });
+  };
   for (const path of links) {
-    const detail = await fetch(base + path, { headers: { "user-agent": UA, accept: "text/html" }, signal: AbortSignal.timeout(row.timeout_ms || 30000) });
+    const detail = await fetch(base + path, { headers: { "user-agent": UA, accept: "text/html" }, signal: AbortSignal.timeout(timeout) });
     if (!detail.ok) continue;
     const body = await detail.text();
     const title = text(/<h1[^>]*>([\s\S]*?)<\/h1>/.exec(body)?.[1] ?? keyword).replace(/^#\s*/, "").slice(0, 200) || keyword;
-    for (const match of body.matchAll(/magnet:\?xt=[^\s<"]+/g)) {
-      const url = match[0].replace(/&amp;/g, "&");
-      const infoHash = /urn:btih:([0-9a-z]+)/i.exec(url)?.[1]?.toLowerCase();
-      if (!infoHash || seen.has(url)) continue;
-      seen.add(url); hits.push({ kind: "magnet", title, infoHash, upstream: "seedog" });
+    // Older page versions embedded magnet links directly. Keep this path for compatibility.
+    for (const match of body.matchAll(/magnet:\?xt=[^\s<"]+/g)) addMagnet(match[0].replace(/&amp;/g, "&"), title);
+    // Current pages list magnets as /link_start/?seed_id=... links. Each of those
+    // pages holds the magnet as base64 in `const data = "...";`.
+    const seedPages = [...body.matchAll(/href="([^"]*[?&](?:amp;)?seed_id=\d+[^"]*)"/g)]
+      .map(m => decodeUrl(m[1]!))
+      .filter((seedPath, index, all) => all.indexOf(seedPath) === index)
+      .slice(0, seedBudget);
+    seedBudget -= seedPages.length;
+    const pages: string[] = [];
+    for (let i = 0; i < seedPages.length; i += 4) {
+      pages.push(...await Promise.all(seedPages.slice(i, i + 4).map(async (seedPath) => {
+        try {
+          const seedRes = await fetch(new URL(seedPath, base + "/").toString(), { headers: { "user-agent": UA, accept: "text/html" }, signal: AbortSignal.timeout(timeout) });
+          return seedRes.ok ? await seedRes.text() : "";
+        } catch { return ""; }
+      })));
+    }
+    for (const page of pages) {
+      for (const match of page.matchAll(/magnet:\?xt=[^\s<"]+/g)) addMagnet(match[0].replace(/&amp;/g, "&"), title);
+      const data = /\b(?:const|let|var)\s+data\s*=\s*["']([A-Za-z0-9+/_=-]+)["']/.exec(page);
+      if (data) {
+        try {
+          const decoded = Buffer.from(data[1]!.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8").trim();
+          if (decoded.startsWith("magnet:")) addMagnet(decoded, title);
+        } catch { /* not a base64 magnet page */ }
+      }
     }
   }
   return { status: "ok", results: hits };

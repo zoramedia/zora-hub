@@ -140,7 +140,7 @@ Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建�
 - **模型池**：统一维护所有上游模型。常用厂商有预设（自动填 Base URL、协议、默认模型）；支持 OpenAI 兼容与 Anthropic 原生协议，超时默认 30 秒，可加额外请求头。
 - **路由组**：每个组暴露 `{hub}/<slug>`（默认 `v1`、`v2`）。在组详情里把模型加入故障转移链，拖拽排序后点**保存顺序**；只尝试已启用的组和模型。
  - **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet）、TPB (Apibay)（magnet）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
- - **默认片源（示例）**：数据库首次初始化会内置启用三个示例片源：示例 · TPB (Apibay)、示例 · 纸鸢磁力 与 示例 · SeedHub。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
+ - **默认片源（示例）**：数据库首次初始化会内置启用三个测试用示例片源：示例(测试用) · TPB (Apibay)、示例(测试用) · 纸鸢磁力 与 示例(测试用) · SeedHub。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
  - **TPB (Apibay)**：直接请求 `https://apibay.org/q.php?q=<关键词>&cat=0`（无鉴权、无分页），过滤 `id=0` 的无结果哨兵，把 `size/seeders/leechers/added` 转成数字，磁力链用 `info_hash + 标题` 本地拼装。**只支持英文 / 罗马音关键词**：中文关键词会先用 Zora 传来的 `mediaContext.tmdbId` 调 TMDB `/{movie|tv}/{id}?language=en-US` 取英文标题（电影取 `title`，剧集 / 动画取 `name`）再搜索，结果缓存 24 小时；没有 tmdbId 或 TMDB 取不到时返回 `unsupported_context`。中英混合查询会与 `q=%` 的默认列表比对，命中兜底列表时按 0 条处理。上游有频率限制，不要高频调用。
 - **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口`），TG 源里的「代理」下拉选择一个。
 - **观影（直接对接）**：站点地址 + 必填的观影 Cookie（浏览器登录后复制）；不再支持账号密码登录或代理字段。

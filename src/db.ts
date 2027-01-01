@@ -231,9 +231,9 @@ export async function initDb(): Promise<void> {
     const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
     let sortOrder = Number(orderRow?.next ?? 0);
     const defaults = [
-      { slug: "apibay", name: "示例 · TPB (Apibay)", type: "apibay", baseUrl: "https://apibay.org", creds: {}, timeoutMs: 20000 },
-      { slug: "kiteyuan", name: "示例 · 纸鸢磁力", type: "kiteyuan", baseUrl: "https://magnet.kiteyuan.info/api/v1", creds: { maxEngines: 4 }, timeoutMs: 20000 },
-      { slug: "seedhub", name: "示例 · SeedHub", type: "seedog", baseUrl: "https://seedog.cc", creds: {}, timeoutMs: 20000 },
+      { slug: "apibay", name: "示例(测试用) · TPB (Apibay)", type: "apibay", baseUrl: "https://apibay.org", creds: {}, timeoutMs: 20000 },
+      { slug: "kiteyuan", name: "示例(测试用) · 纸鸢磁力", type: "kiteyuan", baseUrl: "https://magnet.kiteyuan.info/api/v1", creds: { maxEngines: 4 }, timeoutMs: 20000 },
+      { slug: "seedhub", name: "示例(测试用) · SeedHub", type: "seedog", baseUrl: "https://seedog.cc", creds: {}, timeoutMs: 20000 },
     ];
     for (const source of defaults) {
       if (existingTypes.has(source.type)) continue;
@@ -254,13 +254,20 @@ export async function initDb(): Promise<void> {
       const orderRow = await one<{ next: number }>("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM hub_sources");
       await query(
         "INSERT INTO hub_sources (slug, name, type, base_url, credentials_enc, enabled, timeout_ms, max_results, sort_order) VALUES ('seedhub',$1,'seedog','https://seedog.cc',$2,1,20000,100,$3)",
-        ["示例 · SeedHub", encryptJson({}), Number(orderRow?.next ?? 0)],
+        ["示例(测试用) · SeedHub", encryptJson({}), Number(orderRow?.next ?? 0)],
       );
     }
     await setSetting("migration.default_seedhub_source_v1", "1");
   }
-  await query("UPDATE hub_sources SET name = '示例 · TPB (Apibay)' WHERE slug = 'apibay' AND name = 'TPB (Apibay) · apibay.org'");
-  await query("UPDATE hub_sources SET name = '示例 · 纸鸢磁力' WHERE slug = 'kiteyuan' AND name = '纸鸢磁力 · magnet.kiteyuan.info'");
+  await query("UPDATE hub_sources SET name = '示例(测试用) · TPB (Apibay)' WHERE slug = 'apibay' AND name = 'TPB (Apibay) · apibay.org'");
+  await query("UPDATE hub_sources SET name = '示例(测试用) · 纸鸢磁力' WHERE slug = 'kiteyuan' AND name = '纸鸢磁力 · magnet.kiteyuan.info'");
+  // Mark rows that still carry the old seeded example names as test-only.
+  if ((await getSetting("migration.default_source_example_test_label_v1")) === null) {
+    await query("UPDATE hub_sources SET name = '示例(测试用) · TPB (Apibay)' WHERE slug = 'apibay' AND name = '示例 · TPB (Apibay)'");
+    await query("UPDATE hub_sources SET name = '示例(测试用) · 纸鸢磁力' WHERE slug = 'kiteyuan' AND name = '示例 · 纸鸢磁力'");
+    await query("UPDATE hub_sources SET name = '示例(测试用) · SeedHub' WHERE slug = 'seedhub' AND name = '示例 · SeedHub'");
+    await setSetting("migration.default_source_example_test_label_v1", "1");
+  }
   if ((await getSetting("migration.remove_default_tmdb_source_v1")) === null) {
     await query("DELETE FROM hub_tmdb_sources WHERE credential_type = 'none' AND base_url IN ('https://www.zoramedia.top/3', 'https://zoramedia.top/3')");
     await setSetting("migration.remove_default_tmdb_source_v1", "1");

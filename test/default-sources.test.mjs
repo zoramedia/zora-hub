@@ -25,6 +25,9 @@ test("fresh database seeds two enabled default magnet sources", async () => {
   const byType = Object.fromEntries(rows.map((row) => [row.type, row]));
   assert.deepEqual(rows.map((row) => row.type), ["apibay", "kiteyuan", "seedog"]);
   assert.equal(byType.apibay.slug, "apibay");
+  assert.equal(byType.apibay.name, "示例(测试用) · TPB (Apibay)");
+  assert.equal(byType.kiteyuan.name, "示例(测试用) · 纸鸢磁力");
+  assert.equal(byType.seedog.name, "示例(测试用) · SeedHub");
   assert.equal(byType.apibay.base_url, "https://apibay.org");
   assert.equal(byType.apibay.enabled, true);
   assert.equal(byType.apibay.timeout_ms, 20000);
@@ -90,4 +93,17 @@ test("administrator-added TMDB sources are preserved and no default is inserted"
   assert.equal(rows.length, 1);
   assert.equal(rows[0].name, "custom");
   assert.equal(rows[0].base_url, "https://custom.tmdb/3");
+});
+
+
+test("old example source labels are marked 测试用 once without touching custom names", async () => {
+  await query("UPDATE hub_sources SET name = '示例 · TPB (Apibay)' WHERE slug = 'apibay'");
+  await query("DELETE FROM hub_settings WHERE key = 'migration.default_source_example_test_label_v1'");
+  await initDb();
+  const migrated = (await sourceRows()).find((row) => row.slug === "apibay");
+  assert.equal(migrated?.name, "示例(测试用) · TPB (Apibay)");
+
+  await query("UPDATE hub_sources SET name = '我的自定义源' WHERE slug = 'apibay'");
+  await initDb();
+  assert.equal((await sourceRows()).find((row) => row.slug === "apibay")?.name, "我的自定义源");
 });
