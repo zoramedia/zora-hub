@@ -173,7 +173,7 @@ async function seedogWaitForPage(page: Page, timeout: number): Promise<void> {
   throw new Error("SeedHub Cloudflare 验证超时");
 }
 
-async function seedogSearchChromium(row: SourceRow, keyword: string, timeout: number): Promise<MediaReply> {
+export async function seedogSearchChromium(row: SourceRow, keyword: string, timeout: number): Promise<MediaReply> {
   const base = baseOf(row, "https://seedog.cc");
   const context = await seedogChromiumContext();
   const page = await context.newPage();
@@ -225,6 +225,25 @@ async function seedogSearchChromium(row: SourceRow, keyword: string, timeout: nu
   }
 }
 
+async function seedogSearchRemoteBrowser(row: SourceRow, keyword: string, timeout: number): Promise<MediaReply> {
+  const base = (process.env.ZORA_SEEDHUB_BROWSER_URL || "").replace(/\/+$/, "");
+  let response: Response;
+  try {
+    response = await fetch(base + "/seedhub/search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keyword, baseUrl: baseOf(row, "https://seedog.cc"), timeoutMs: timeout }),
+      signal: AbortSignal.timeout(Math.max(120000, timeout)),
+    });
+  } catch (error) {
+    throw new Error("SeedHub 浏览器助手连接失败：" + (error instanceof Error ? error.message : String(error)));
+  }
+  if (!response.ok) throw new Error("SeedHub 浏览器助手 HTTP " + response.status);
+  const answer = await response.json() as MediaReply;
+  if (!answer || answer.status !== "ok" || !Array.isArray(answer.results)) throw new Error("SeedHub 浏览器助手返回格式异常");
+  return answer;
+}
+
 export async function seedogSearch(row: SourceRow, req: MediaRequest): Promise<MediaReply> {
   const keyword = req.keyword.trim();
   if (!keyword) return { status: "fault", results: [], reason: "protocol" };
@@ -232,6 +251,7 @@ export async function seedogSearch(row: SourceRow, req: MediaRequest): Promise<M
   const timeout = row.timeout_ms || 30000;
   const res = await fetch(base + "/s/" + encodeURIComponent(keyword) + "/", { headers: { "user-agent": UA, accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(timeout) });
   if (res.status === 403) {
+    if (process.env.ZORA_SEEDHUB_BROWSER_URL) return await seedogSearchRemoteBrowser(row, keyword, timeout);
     if (process.env.ZORA_HUB_CHROMIUM_PATH) return await seedogBrowserTask(() => seedogSearchChromium(row, keyword, timeout));
     throw new Error("SeedHub 被 Cloudflare 验证拦截（HTTP 403）；请先在浏览器通过验证或使用已授权的 SeedHub 镜像");
   }

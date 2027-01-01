@@ -26,8 +26,11 @@ test("hidden Chromium option is recognized by the argument parser", () => {
   assert.doesNotMatch(stderr, /未知参数/);
 });
 
-test("existing Hub update path still defaults to the standard images", () => {
+test("hidden Chromium option uses a sidecar browser and keeps the standard hub image", () => {
+  assert.match(source, /ZORA_SEEDHUB_BROWSER_URL: http:\/\/browser:3100/);
+  assert.match(source, /seedhub-browser-server\.js/);
+  assert.match(source, /ZORA_SEEDHUB_BROWSER_IMAGE/);
   assert.match(source, /pengnanke\/zora-hub:latest/);
   assert.match(source, /pengnanke\/zora-hub-arm:latest/);
-  assert.match(source, /if \[ "\$CHROM_HUB" = 1 \]; then hub_image="\$\(hub_chrom_image\)"; fi/);
+  assert.doesNotMatch(source, /hub_image="\$\(hub_chrom_image\)"/);
 });

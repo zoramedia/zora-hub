@@ -325,15 +325,47 @@ hub_chrom_image() {
   esac
 }
 
+hub_browser_override() {
+  cat <<'ZORA_HUB_BROWSER_OVERRIDE'
+services:
+  app:
+    environment:
+      ZORA_SEEDHUB_BROWSER_URL: http://browser:3100
+  browser:
+    image: ${ZORA_SEEDHUB_BROWSER_IMAGE:-pengnanke/zora-hub-chrom:latest}
+    container_name: zorahub-browser
+    restart: unless-stopped
+    command: ["sh", "-c", "Xvfb :99 -screen 0 1365x900x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 & export DISPLAY=:99; exec node dist/seedhub-browser-server.js"]
+    environment:
+      ZORA_SEEDHUB_BROWSER_PORT: "3100"
+    networks: [zorahub_net]
+ZORA_HUB_BROWSER_OVERRIDE
+}
+
+enable_hub_browser_sidecar() {
+  local dir="$1" image normal_image override backup
+  image="$(hub_chrom_image)"
+  case "$(uname -m)" in
+    aarch64|arm64) normal_image="pengnanke/zora-hub-arm:latest" ;;
+    *) normal_image="pengnanke/zora-hub:latest" ;;
+  esac
+  override="$dir/docker-compose.override.yml"
+  if [ -f "$override" ] && ! grep -q "ZORA_SEEDHUB_BROWSER_URL" "$override"; then
+    backup="$override.before-chrom-$(date +%Y%m%d-%H%M%S).bak"
+    cp "$override" "$backup" 2>/dev/null || true
+    warn "已有自定义 docker-compose.override.yml，已备份到 $backup 后覆盖。"
+  fi
+  hub_browser_override > "$override" || fail "写入 SeedHub 浏览器 compose 覆盖文件失败。"
+  set_env_value "$dir/.env" ZORA_HUB_IMAGE "$normal_image" || fail "写入 ZORA_HUB_IMAGE 失败。"
+  set_env_value "$dir/.env" ZORA_SEEDHUB_BROWSER_IMAGE "$image" || fail "写入 ZORA_SEEDHUB_BROWSER_IMAGE 失败。"
+  info "Zora SeedHub Chromium 浏览器助手：$image"
+}
 install_hub() {
-  local default_dir hub_image hub_login_code hub_info envfile backup web_port current_port
+  local default_dir hub_image browser_image hub_login_code hub_info envfile backup web_port current_port
   if [ "$HUB_INSTALLED" = 1 ]; then
     if [ "$CHROM_HUB" = 1 ]; then
-      local chrom_image
-      chrom_image="$(hub_chrom_image)"
-      cp "$ZORA_HUB_INSTALL_DIR/.env" "$ZORA_HUB_INSTALL_DIR/.env.before-chrom-$(date +%Y%m%d-%H%M%S).bak" 2>/dev/null || true
-      set_env_value "$ZORA_HUB_INSTALL_DIR/.env" ZORA_HUB_IMAGE "$chrom_image" || fail "写入 ZORA_HUB_IMAGE 失败。"
-      info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（切换到 Chromium 版本：$chrom_image）"
+      enable_hub_browser_sidecar "$ZORA_HUB_INSTALL_DIR"
+      info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（启用 SeedHub Chromium 浏览器助手）。"
     else
       info "Zora Hub 已安装：$ZORA_HUB_INSTALL_DIR（改为执行 Hub 更新）。"
     fi
@@ -391,7 +423,6 @@ install_hub() {
     aarch64|arm64) hub_image="pengnanke/zora-hub-arm:latest" ;;
     *) hub_image="pengnanke/zora-hub:latest" ;;
   esac
-  if [ "$CHROM_HUB" = 1 ]; then hub_image="$(hub_chrom_image)"; fi
 
   cat > "$HUB_INSTALL_DIR/docker-compose.yml" <<'ZORA_HUB_COMPOSE_YAML'
 name: zorahub
@@ -447,8 +478,14 @@ EOF
   ) || fail "写 Zora Hub .env 失败"
   chmod 600 "$HUB_INSTALL_DIR/.env" 2>/dev/null || true
 
+  if [ "$CHROM_HUB" = 1 ]; then enable_hub_browser_sidecar "$HUB_INSTALL_DIR"; fi
+
   (cd "$HUB_INSTALL_DIR" && $DOCKER compose config -q) || fail "Zora Hub docker compose 配置校验失败。"
   if ! pull_image "$hub_image" ""; then fail "Zora Hub 镜像拉取失败。"; fi
+  if [ "$CHROM_HUB" = 1 ]; then
+    browser_image="$(env_value "$HUB_INSTALL_DIR/.env" ZORA_SEEDHUB_BROWSER_IMAGE)"
+    if ! pull_image "$browser_image" ""; then fail "Zora SeedHub 浏览器助手镜像拉取失败。"; fi
+  fi
   (cd "$HUB_INSTALL_DIR" && $DOCKER compose up -d --pull never) || fail "Zora Hub 启动失败。"
   if ! wait_http_contains "http://127.0.0.1:$HUB_PORT/health" '"service":"zora-hub"'; then
     (cd "$HUB_INSTALL_DIR" && $DOCKER compose logs --tail=150 app) || true
@@ -517,7 +554,7 @@ update_updater() {
 }
 
 update_hub() {
-  local dir="$ZORA_HUB_INSTALL_DIR" file image port i backup
+  local dir="$ZORA_HUB_INSTALL_DIR" file image port i backup browser_image
   if [ -z "$dir" ] || [ ! -f "$dir/docker-compose.yml" ]; then fail "未找到 Zora Hub 安装（ZORA_HUB_INSTALL_DIR=$dir）。"; fi
   file="$dir/.env"
   image="$(env_value "$file" ZORA_HUB_IMAGE)"
@@ -526,6 +563,7 @@ update_hub() {
   fi
   port="$(env_value "$file" HUB_PORT)"
   if [ -z "$port" ]; then port=26791; fi
+  browser_image="$(env_value "$file" ZORA_SEEDHUB_BROWSER_IMAGE)"
 
   if [ "${ZORA_SKIP_BACKUP:-0}" != "1" ]; then
     mkdir -p "$dir/backups"
@@ -541,7 +579,13 @@ update_hub() {
 
   info "更新 Zora Hub：$image"
   if ! pull_image "$image" ""; then fail "Zora Hub 镜像拉取失败。"; fi
-  if ! (cd "$dir" && $DOCKER compose up -d --pull never app); then fail "Zora Hub 重启失败。"; fi
+  if [ -n "$browser_image" ]; then
+    info "更新 SeedHub 浏览器助手：$browser_image"
+    if ! pull_image "$browser_image" ""; then fail "SeedHub 浏览器助手镜像拉取失败。"; fi
+    if ! (cd "$dir" && $DOCKER compose up -d --pull never app browser); then fail "Zora Hub / 浏览器助手重启失败。"; fi
+  else
+    if ! (cd "$dir" && $DOCKER compose up -d --pull never app); then fail "Zora Hub 重启失败。"; fi
+  fi
   i=1
   while [ "$i" -le 60 ]; do
     if curl -fsS --max-time 3 "http://127.0.0.1:$port/health" 2>/dev/null | grep -q '"service":"zora-hub"'; then
