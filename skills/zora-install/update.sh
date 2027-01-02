@@ -56,32 +56,34 @@ have_tty() {
 }
 
 ANSWER=""
+# Use readline's own -p prompt. Printing the prompt separately makes readline
+# mis-measure wrapped input, which makes the cursor jump while editing.
 ask_text() {
   local prompt="$1" default_value="${2:-}" line=""
-  printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r -e line || true
+    IFS= read -r -e -p "$prompt" line || true
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r -e line <&3 || true
+    IFS= read -r -e -p "$prompt" line <&3 || true
     exec 3<&-
   else
-    IFS= read -r -e line || true
+    printf '%s' "$prompt" >&2
+    IFS= read -r line || true
   fi
   if [ -z "$line" ]; then line="$default_value"; fi
   ANSWER="$line"
 }
 ask_secret() {
   local prompt="$1" line=""
-  printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r -s -e line || true
+    IFS= read -r -s -e -p "$prompt" line || true
     printf '\n' >&2
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r -s -e line <&3 || true
+    IFS= read -r -s -e -p "$prompt" line <&3 || true
     exec 3<&-
     printf '\n' >&2
   else
-    IFS= read -r -e line || true
+    printf '%s' "$prompt" >&2
+    IFS= read -r line || true
   fi
   ANSWER="$line"
 }
