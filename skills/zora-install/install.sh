@@ -5,7 +5,7 @@
 #
 # 可用环境变量（适合自动化 / 无交互）：
 #   ZORA_INSTALL_HUB=1|0             是否一起安装 Zora Hub（推荐 1）
-#   ZORA_INSTALL_DIR=/opt/zora       Zora 目录
+#   ZORA_INSTALL_DIR=/opt/zora       Zora 目录（默认：/vol1 存在且可写时是 /vol1/zora，否则 $HOME/zora）
 #   ZORA_WEB_PORT=3000               Zora Web 端口
 #   ZORA_ACCESS_PASSWORD=...         Zora 访问密码（6 位以上，仅字母数字和 @ . _ -；留空自动生成）
 #   ZORA_HUB_DIR=/opt/zora-hub       可选 Zora Hub 目录
@@ -48,6 +48,7 @@ Zora 一键安装脚本（远程镜像版）
 安装结束会打印完整安装记录和更新说明的文件位置。
 安装后也可以自行二次开发 Zora Hub（尤其片源适配）：https://github.com/zoramedia/zora-hub
 无交互时可用 ZORA_INSTALL_HUB=1|0、ZORA_INSTALL_DIR、ZORA_WEB_PORT、ZORA_ACCESS_PASSWORD 等环境变量。
+默认部署目录：/vol1 存在且可写时是 /vol1/zora，否则 $HOME/zora；也可用 ZORA_INSTALL_DIR 指定。
 HELP
   exit 0
 fi
@@ -295,7 +296,12 @@ section "3/6 填写安装参数（直接回车使用默认值）"
 if [ -n "${ZORA_INSTALL_DIR:-}" ]; then
   INSTALL_DIR="$ZORA_INSTALL_DIR"
 else
-  ask_text "Zora 部署目录 [$HOME/zora]: " "$HOME/zora"
+  # On fnOS/NAS the large data volume is /vol1; use it as the default instead of
+  # /root/zora (which is just $HOME/zora when running as root). Keep $HOME for
+  # ordinary Linux machines where /vol1 does not exist or is not writable.
+  DEFAULT_INSTALL_DIR="$HOME/zora"
+  if [ -d /vol1 ] && [ -w /vol1 ]; then DEFAULT_INSTALL_DIR="/vol1/zora"; fi
+  ask_text "Zora 部署目录 [$DEFAULT_INSTALL_DIR]: " "$DEFAULT_INSTALL_DIR"
   INSTALL_DIR="$ANSWER"
 fi
 [ -n "$INSTALL_DIR" ] || fail "部署目录不能为空。"

@@ -197,6 +197,8 @@ sudo usermod -aG docker "$USER"          # 需要重新登录或用 sudo docker
 - 参考来源（2026-12-26 查询）：[社区 NAS 路径说明](https://github.com/kwebi/nas-compose/blob/main/volumes.md)、[Synology Container Manager 官方文章](https://kb.synology.com/en-au/insights/Use_Container_Manager_to_run_web_app)、[Unraid 官方文档](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/managing-and-customizing-containers/)、[TerraMaster 开发者文档](https://help.terra-master.com/cn/developer/development-docs/permission-model)、[UGREEN 官方示例](https://ai.ugreen.com/blogs/how-to/install-memos-ugreen-nas)、[TrueNAS 论坛说明](https://forums.truenas.com/t/mnt-ix-apps-vs-mnt-pool-ix-applications/55851)、[ZimaOS 文档](https://shop.zimaspace.com/pages/zimaos-docker-app-paths-plex-host-container-volumes)。
 
 
+**一键安装脚本的默认值：** `/vol1` 存在且可写时，`install.sh` 默认 Zora 部署目录为 `/vol1/zora`（Hub 同级默认 `/vol1/zora-hub`）；否则回退 `$HOME/zora`。可用 `ZORA_INSTALL_DIR` 覆盖；以脚本提示为准。
+
 **兜底推荐（只用于还没探测到更好选择时）：** root 且 `/opt` 可写 → `/opt/zora`；普通用户且有可写 `/data` → `/data/home/zora`；只有 home 可写 → `$HOME/zora`。但 **要先看磁盘空间，不要只凭「root 就放 /opt」**。
 
 ### 给部署路径编号菜单
