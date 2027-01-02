@@ -8,10 +8,11 @@
 #   bash update.sh updater       只更新 Zora 更新助手
 #   bash update.sh hub           更新已安装的 Hub；未装则询问是否现在安装
 #   bash update.sh install-hub   补装 Hub 并自动接入 Zora（不用再去「设置 → 聚合网关」手填）
+#   bash update.sh hub-chrom     把 Hub 升级为 Chromium sidecar（增强），支持 SeedHub 搜索
 #   bash update.sh --help        查看帮助
 #
 # Zora Web 不用本脚本：在 Zora 页面「设置 → 安全/软件更新」点「检查更新」→「立即更新到 latest」。
-# 环境变量：ZORA_UPDATE_STATE_FILE、ZORA_MIRRORS、ZORA_SKIP_BACKUP=1、ZORA_YES=1。
+# 环境变量：ZORA_UPDATE_STATE_FILE、ZORA_MIRRORS、ZORA_SKIP_BACKUP=1、ZORA_YES=1、ZORA_HUB_VARIANT=standard|chromium。
 # 补装 Hub 时还可预填：ZORA_HUB_DIR、ZORA_HUB_PORT、ZORA_HUB_ADMIN_USERNAME、
 # ZORA_HUB_ADMIN_PASSWORD、ZORA_HUB_ACCESS_KEY、ZORA_HUB_PUBLIC_URL、ZORA_LAN_IP。
 set -Eeuo pipefail
@@ -37,7 +38,10 @@ Zora 更新 / 维护脚本
   bash update.sh updater        只更新 Zora 更新助手
   bash update.sh hub            更新 Hub；未安装时询问是否现在安装
   bash update.sh install-hub    补装 Zora Hub 并自动接入 Zora
+  bash update.sh hub-chrom      将 Hub 升级为 Chromium sidecar（增强）；支持 SeedHub
   bash update.sh --help         显示本帮助
+
+标准版 zora-hub 镜像约 69MB；Chromium sidecar（增强）额外约 430MB，合计约 500MB，首次安装更久。
 
 Zora Web 的更新请到 Zora 页面「设置 → 安全/软件更新」→「检查更新」→「立即更新到 latest」。
 装完 Hub 后会打印并把完整信息写入安装记录文件；更新记录也会保存到文件里。
@@ -56,12 +60,12 @@ ask_text() {
   local prompt="$1" default_value="${2:-}" line=""
   printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r line <&3 || true
+    IFS= read -r -e line <&3 || true
     exec 3<&-
   else
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   fi
   if [ -z "$line" ]; then line="$default_value"; fi
   ANSWER="$line"
@@ -70,14 +74,14 @@ ask_secret() {
   local prompt="$1" line=""
   printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r -s line || true
+    IFS= read -r -s -e line || true
     printf '\n' >&2
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r -s line <&3 || true
+    IFS= read -r -s -e line <&3 || true
     exec 3<&-
     printf '\n' >&2
   else
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   fi
   ANSWER="$line"
 }
@@ -157,8 +161,7 @@ if [ "$#" -gt 0 ]; then
     updater) MODE=updater ;;
     hub) MODE=hub ;;
     install-hub|add-hub) MODE=install-hub ;;
-    # Undocumented Chromium image variant; intentionally not listed in usage().
-    install-hub-chrom|chrom) CHROM_HUB=1; MODE=install-hub ;;
+    hub-chrom|install-hub-chrom|chrom) CHROM_HUB=1; MODE=install-hub ;;
     *) fail "未知参数：$1（bash update.sh --help 查看用法）" ;;
   esac
 else
@@ -342,6 +345,29 @@ services:
 ZORA_HUB_BROWSER_OVERRIDE
 }
 
+choose_hub_variant() {
+  if [ "$CHROM_HUB" != 1 ]; then
+    case "${ZORA_HUB_VARIANT:-}" in
+      chromium|chrom|enhanced) CHROM_HUB=1 ;;
+      ""|standard|标准|标准版) ;;
+      *) fail "ZORA_HUB_VARIANT 只能是 standard 或 chromium。" ;;
+    esac
+  fi
+  if [ "$CHROM_HUB" = 1 ] || [ "${ZORA_YES:-0}" = "1" ] || ! have_tty; then return 0; fi
+  printf '\n请选择 Zora Hub 版本：\n' >&2
+  printf '  1) 标准版：zora-hub 约 69MB 下载，安装较快。\n' >&2
+  printf '  2) Chromium sidecar（增强）：额外约 430MB（合计约 500MB）；首次安装更久，支持 SeedHub 搜索。\n' >&2
+  while :; do
+    ask_text "选择 [1/2，默认 1]: " "1"
+    case "$ANSWER" in
+      1|standard|标准|标准版) CHROM_HUB=0; break ;;
+      2|chrom|chromium|enhanced|增强|增强版) CHROM_HUB=1; break ;;
+      *) warn "请输入 1 或 2。" ;;
+    esac
+  done
+  if [ "$CHROM_HUB" = 1 ]; then info "已选择 Chromium sidecar（增强），以后也可以随时用 update.sh 更新。"; else info "已选择标准版；需要 SeedHub 时可用 bash update.sh hub-chrom 升级为 Chromium sidecar（增强）。"; fi
+}
+
 enable_hub_browser_sidecar() {
   local dir="$1" image normal_image override backup
   image="$(hub_chrom_image)"
@@ -372,6 +398,7 @@ install_hub() {
     update_hub
     return 0
   fi
+  if [ "$CHROM_HUB" != 1 ]; then choose_hub_variant; fi
   info "开始补装 Zora Hub（装好后会自动接入 Zora 聚合网关）。"
   default_dir="$(dirname -- "$ZORA_INSTALL_DIR")/zora-hub"
   if [ -n "${ZORA_HUB_DIR:-}" ]; then

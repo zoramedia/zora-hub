@@ -7,10 +7,12 @@ import { test } from "node:test";
 const script = fileURLToPath(new URL("../skills/zora-install/update.sh", import.meta.url));
 const source = readFileSync(script, "utf8");
 
-test("hidden Chromium hub install option is accepted but absent from --help", () => {
+test("Chromium sidecar install option is accepted and documented in --help", () => {
   const help = execFileSync("bash", [script, "--help"], { encoding: "utf8" });
-  assert.doesNotMatch(help, /chrom/i);
-  assert.match(source, /install-hub-chrom\|chrom\)/);
+  assert.match(help, /hub-chrom/);
+  assert.match(help, /Chromium sidecar/);
+  assert.match(help, /500MB/);
+  assert.match(source, /hub-chrom\|install-hub-chrom\|chrom\)/);
   assert.match(source, /pengnanke\/zora-hub-chrom:latest/);
   assert.match(source, /pengnanke\/zora-hub-chrom-arm:latest/);
 });

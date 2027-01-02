@@ -4,7 +4,7 @@ description: >-
   以问答方式帮用户在自己的 Linux 机器或 NAS 上安装、升级 Zora（私人影院，Docker Compose，默认端口 3000）。
   本 Skill 自带远程镜像版 docker-compose.yml 和 .env 默认模板：不需要源码、git clone 或本地构建，
   按本机架构直接拉取对应的 Zora Web 镜像（amd64: pengnanke/zora-web，arm64: pengnanke/zora-web-arm）、pengnanke/zora-media-updater 和 postgres 的远程镜像。
-  安装时会先问用户是否一并安装 Zora Hub 聚合网关（推荐）；选一起安装时脚本会先部署 Hub，再把地址、统一访问 Key 和三个开关自动写入 Zora。完成后确认开箱即可用，不再让用户手填。
+  安装时会先问用户是否一并安装 Zora Hub 聚合网关（推荐）；如选一起安装，还会让用户选择 Hub **标准版**（约 69MB 下载）或 **Chromium sidecar（增强）**（合计约 500MB，首次安装更久，SeedHub 搜索需要它）。选一起安装时脚本会先部署 Hub，再把地址、统一访问 Key 和三个开关自动写入 Zora。完成后确认开箱即可用，不再让用户手填。
   SSH 信息会一项一项询问（IP/host、端口、用户名、密码或其他登录方式），部署路径会给带品牌标注的编号菜单让用户选。
   触发关键词：「安装 Zora」「部署 Zora」「把 Zora 装到服务器」「装个 Zora」「帮我安装 Zora」；给出本文件/链接并要求照做时也使用。
 ---
@@ -98,9 +98,18 @@ export ZORA_UPDATER_IMAGE=pengnanke/zora-media-updater:latest
 > 1. ★ 推荐：一起安装 Zora Hub（同一台服务器，默认端口 26791）
 > 2. 只安装 Zora（以后想用聚合网关再单独装 Hub）
 
-- 用户选 1：记下 `INSTALL_HUB=yes`，后面走第 6 步。用户选 2 或说“以后再说”：记 `INSTALL_HUB=no`，跳过第 6 步。
+- 用户选 1：记下 `INSTALL_HUB=yes`，还要让用户选 Hub 版本（见下），后面走第 6 步。用户选 2 或说“以后再说”：记 `INSTALL_HUB=no`，跳过第 6 步。
 - 用户回答含糊：只重问这一个问题，不要自己默认。
 - 推荐归推荐，**必须让用户本人选**。不要一口气再说 SSH 问题。
+
+**当用户选一起安装 Hub 时，再问一次版本（只问这一个）：**
+
+> Zora Hub 要 **标准版** 还是 **Chromium sidecar（增强）**？
+> 1. ★ 标准版：约 **69MB** 下载，安装较快；不包含 SeedHub 浏览器验证。
+> 2. Chromium sidecar（增强）：标准版 + Chromium 浏览器助手，合计约 **500MB** 下载（额外约 430MB）；**首次安装更久**，支持 SeedHub 搜索。
+
+- 标准版记 `ZORA_HUB_VARIANT=standard`，增强版记 `ZORA_HUB_VARIANT=chromium`。之后仍可用 `bash <INSTALL_DIR>/update.sh hub-chrom` 从标准版升级为 Chromium sidecar（增强）。
+- 用户没回答版本就不要替用户默认，必须让用户本人选；用户已明确指定版本则跳过此问。
 
 ## 第 2 步：一项一项问 SSH 信息（不要一次问多个）
 

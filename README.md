@@ -24,6 +24,8 @@
 
 要求：Docker Engine + Compose v2。x86_64 / amd64 使用 Docker Hub 镜像 **pengnanke/zora-hub:latest**，aarch64 / arm64 使用 **pengnanke/zora-hub-arm:latest**。只需一个容器和一个数据卷：数据库使用 Node 内置的 SQLite（`node:sqlite`），不再需要 PostgreSQL 容器或外部数据库。
 
+> **SeedHub 搜索需要 Chromium sidecar（增强）。** 标准版 zora-hub 镜像约 **69 MB** 下载（arm64 约 69 MB 左右），只有一个 app 容器。标准版不包含浏览器；SeedHub 遇 Cloudflare 验证时无法完成搜索。需要 SeedHub 请用 **Chromium sidecar（增强）**：多一个 `zorahub-browser` 浏览器助手容器，浏览器镜像约 **432 MB** 下载（arm64 约 421 MB，解压后约 1.6 GB）；标准 app + 浏览器合计约 **500 MB** 下载，首次安装/升级会明显更久，并需要更多磁盘和内存。用一键安装脚本时，选用 Zora Hub 后会再选择「标准版」或「Chromium sidecar（增强）」，并显示这些体积和耗时。
+
 ~~~bash
 git clone https://github.com/zoramedia/zora-hub.git
 cd zora-hub
@@ -47,6 +49,27 @@ docker compose pull && docker compose up -d   # 更新 Docker Hub 镜像
 docker compose build                          # 本地改代码后构建同名本地镜像，再 docker compose up -d
 docker compose down                           # 停止（保留数据卷）
 ~~~
+
+### Chromium sidecar（增强，SeedHub 需要）
+
+需要 SeedHub 时使用同目录的 [`docker-compose.chromium.yml`](./docker-compose.chromium.yml)。它和标准版共用 `zorahub` 项目名、`zorahub_appdata` 数据卷和 `zorahub-app` 容器，不会丢数据。它比标准版多一个 `browser` 服务（容器 `zorahub-browser`，内部端口 3100），app 通过 `ZORA_SEEDHUB_BROWSER_URL=http://browser:3100` 调用它。
+
+~~~bash
+# 在已有标准版上切换为 Chromium sidecar（增强）；会自动重建 app 并启动 browser
+docker compose -f docker-compose.chromium.yml up -d
+
+# 本地改代码后的构建（app 使用 Dockerfile，browser 使用 Dockerfile.chrom）
+docker compose -f docker-compose.chromium.yml build
+docker compose -f docker-compose.chromium.yml up -d
+
+# 查看浏览器助手日志
+docker compose -f docker-compose.chromium.yml logs -f browser
+~~~
+
+- **体积/耗时**：amd64 的 `pengnanke/zora-hub-chrom:latest` 约 432 MB 下载、约 1.6 GB 解压；arm64 的 `pengnanke/zora-hub-chrom-arm:latest` 约 421 MB 下载。加标准 app 后合计约 500 MB 下载，首次安装明显更慢。
+- **env**：amd64 用 `ZORA_HUB_IMAGE=pengnanke/zora-hub:latest` 和 `ZORA_SEEDHUB_BROWSER_IMAGE=pengnanke/zora-hub-chrom:latest`；arm64 改为 `pengnanke/zora-hub-arm:latest` 和 `pengnanke/zora-hub-chrom-arm:latest`。
+- **已有安装升级**：一键安装脚本（`install.sh`）会在装 Hub 时询问「标准版 / Chromium sidecar（增强）」。已安装标准版后，运行 `bash update.sh hub-chrom`（或 `bash update.sh install-hub-chrom`）即可升级：它会保留数据卷，写入 `docker-compose.override.yml`，将 app 保持在标准小镜像，并新增 browser 服务。首次升级会额外下载约 430 MB，明显更久。之后普通 `bash update.sh hub` 会同时更新 app 和浏览器助手；`docker compose -f docker-compose.chromium.yml up -d` 也可手动切换。
+- 只想回标准版：`docker compose -f docker-compose.yml up -d --remove-orphans`（SeedHub 会因缺少浏览器而不可用）。
 
 > `HUB_ADMIN_PASSWORD` 只在首次创建管理员时生效。
 
@@ -100,6 +123,13 @@ bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
 更新助手的发布流程独立于 web：zora 仓库的 `.github/workflows/build-zora-updater.yml` 在 `updater/` 有改动时用 QEMU 构建 amd64 + arm64 多架构的 `pengnanke/zora-media-updater:latest`（Actions 手动运行，或推 `updater-YYYYMMDD` tag）；推新 latest 前同样会先备份旧 latest 为日期 tag。
 
 Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建，工作流是 `.github/workflows/build-zora-hub.yml`。每次构建前会清理无关 SDK、Docker 垃圾并删除旧的已完成运行；不使用持久 Actions 缓存。可以在 Actions 页面手动运行，或推送 `build-YYYYMMDD` 形式的 tag 触发。触发后工作流会先拉取当前的 `latest`，给它打日期备份 tag 并推送（同名已存在则顺延 `-2`、`-3`，不覆盖其他镜像），然后再构建新镜像、以 `IMAGE_TAG=latest` 只推送 `latest`。推 `build-YYYYMMDD` tag 触发时，日期部分就是旧 `latest` 的备份 tag；在 Actions 页面手动运行时可填 `backup_tag` 指定旧的备份日期 tag，留空则自动按旧镜像构建日期（Asia/Shanghai）生成；`source_ref` 选择要构建的代码。不再在 amd64 主机上用 QEMU 编译 ARM 镜像。
+
+**Chromium sidecar（增强）构建**：使用 `.github/workflows/build-zora-hub-chrom.yml`，推 `chrom-YYYYMMDD-N` 形式的 tag 或 Actions 手动运行；它只构建 `pengnanke/zora-hub-chrom:latest`（amd64）和 `pengnanke/zora-hub-chrom-arm:latest`（arm64），不会触发标准版 workflow。对应 Dockerfile 是 `Dockerfile.chrom`（Node 22 Alpine + Chromium + Xvfb，提供 `src/seedhub-browser-server.ts` 浏览器助手）。本地构建同一镜像：
+
+~~~bash
+docker build -f Dockerfile.chrom -t pengnanke/zora-hub-chrom:latest .
+docker compose -f docker-compose.chromium.yml up -d
+~~~
 ## 接入 Zora
 
 在 Zora「设置 → 聚合网关」填 Hub 根地址、统一访问 Key 和模型组路径。**模型与 TMDB 优先走 Hub**，Hub 没有配置可用模型 / TMDB 源或请求失败时自动使用 Zora 自己的配置；**片源同时使用 Zora 本机的片源配置和 Hub 聚合片源**，结果合并去重。通过 `install.sh` 同时安装 Hub 时，这些会自动配置好。
@@ -142,7 +172,7 @@ Zora Hub 的镜像由 GitHub Actions 的**原生** amd64 / arm64 runner 构建�
  - **片源**：支持 PanSou（115 / quark / uc / guangya / 123 / tianyi / magnet）、Prowlarr（magnet）、纸鸢磁力（magnet）、TPB (Apibay)（magnet）、海搜（quark / uc / 115 / tianyi / 123 / guangya）、TG 频道（115 / magnet）。添加后可「检测」，失败会写入状态与错误。
  - **默认片源（示例）**：数据库首次初始化会内置启用三个测试用示例片源：示例(测试用) · TPB (Apibay)、示例(测试用) · 纸鸢磁力 与 示例(测试用) · SeedHub。同类型已有片源时不会重复添加；之后手动删除或停用，重启也不会重新加回。
  - **TPB (Apibay)**：直接请求 `https://apibay.org/q.php?q=<关键词>&cat=0`（无鉴权、无分页），过滤 `id=0` 的无结果哨兵，把 `size/seeders/leechers/added` 转成数字，磁力链用 `info_hash + 标题` 本地拼装。**只支持英文 / 罗马音关键词**：中文关键词会先用 Zora 传来的 `mediaContext.tmdbId` 调 TMDB `/{movie|tv}/{id}?language=en-US` 取英文标题（电影取 `title`，剧集 / 动画取 `name`）再搜索，结果缓存 24 小时；没有 tmdbId 或 TMDB 取不到时返回 `unsupported_context`。中英混合查询会与 `q=%` 的默认列表比对，命中兜底列表时按 0 条处理。上游有频率限制，不要高频调用。
-- **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口`），TG 源里的「代理」下拉选择一个。
+- **TG 频道**：在「片源 → 添加片源 → TG 频道」填公开频道清单（每行一个，最多查 20 个），抓 `t.me/s/<频道>?q=<片源>` 的公开网页，不用 Telegram 登录。代理在「设置 → 片源代理」里配置，可保存多个（每行 `名称|http://IP:端口` 或 `名称|socks5://IP:端口`，支持 HTTP(S) / SOCKS5），TG 源里的「代理」下拉选择一个。
 - **观影（直接对接）**：站点地址 + 必填的观影 Cookie（浏览器登录后复制）；不再支持账号密码登录或代理字段。
 - **不太灵（直接对接）**：站点地址 + access_token（VIP Token）；调用 getVideoList / getVideoDetail。遇到 GoEdge WAF 滑块时需要浏览器通道（报错提示）。
 - **RE0（直接对接）**：站点地址 + OAuth client_id / 应用 Secret / access_token / refresh_token；access_token 过期会用 refresh_token 自动刷新并写回加密凭据。**RE0 需要代理时在「设置 → 片源代理」里配置并在 RE0 的「代理」下拉里选**。

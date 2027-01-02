@@ -1,0 +1,55 @@
+# Zora Hub Chromium sidecar（增强）版
+# 与 docker-compose.yml 使用同一个 compose 项目名、数据卷、容器名；可在标准版和增强版之间切换。
+# 首次安装/升级：校验约 69MB 的 zora-hub app 镜像和约 430MB 的 Chromium 浏览器助手镜像，
+# 下载和启动明显比标准版更久。SeedHub 的 Cloudflare 验证依赖 browser 服务。
+# 启动：docker compose -f docker-compose.chromium.yml up -d
+# 构建镜像：docker compose -f docker-compose.chromium.yml build
+#   app 使用 Dockerfile；browser 使用 Dockerfile.chrom（Chromium + Xvfb）。
+# arm64 请把 .env 的 ZORA_HUB_IMAGE 和 ZORA_SEEDHUB_BROWSER_IMAGE 换成 -arm 仓库。
+
+name: zorahub
+
+# zora-hub 现为单容器 + SQLite：数据（zora-hub.sqlite、自动生成的加密密钥）在 zorahub_appdata 卷。
+# 本次从 PostgreSQL 改为 SQLite，请用 `docker compose up -d --build` 从当前源码构建。
+services:
+  app:
+    image: ${ZORA_HUB_IMAGE:-pengnanke/zora-hub:latest}
+    build: .
+    pull_policy: missing
+    container_name: zorahub-app
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      CONFIG_ENCRYPTION_KEY: ${CONFIG_ENCRYPTION_KEY:-}
+      HUB_DATA_DIR: /app/data
+      # 可选：自定义 SQLite 文件路径；留空默认 /app/data/zora-hub.sqlite。
+      HUB_DB_PATH: ${HUB_DB_PATH:-}
+      HUB_ADMIN_USERNAME: ${HUB_ADMIN_USERNAME:-admin}
+      HUB_ADMIN_PASSWORD: ${HUB_ADMIN_PASSWORD:?Set HUB_ADMIN_PASSWORD in .env (see .env.example.simple or .env.example)}
+      HUB_ACCESS_KEY: ${HUB_ACCESS_KEY:-}
+      # Chromium sidecar（增强）浏览器助手；由 docker-compose.chromium.yml 的 browser 服务提供。
+      ZORA_SEEDHUB_BROWSER_URL: http://browser:3100
+      # Set HUB_ZORA_SSO=0 to disable one-time ticket console login from Zora.
+      HUB_ZORA_SSO: ${HUB_ZORA_SSO:-1}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+    volumes:
+      - zorahub_appdata:/app/data
+    ports:
+      - "${HUB_PORT:-26791}:3000"
+    networks: [zorahub_net]
+  browser:
+    image: ${ZORA_SEEDHUB_BROWSER_IMAGE:-pengnanke/zora-hub-chrom:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.chrom
+    pull_policy: missing
+    container_name: zorahub-browser
+    restart: unless-stopped
+    command: ["sh", "-c", "Xvfb :99 -screen 0 1365x900x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 & export DISPLAY=:99; exec node dist/seedhub-browser-server.js"]
+    environment:
+      ZORA_SEEDHUB_BROWSER_PORT: "3100"
+    networks: [zorahub_net]
+volumes:
+  zorahub_appdata:
+networks:
+  zorahub_net:

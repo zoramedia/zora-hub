@@ -17,6 +17,7 @@
 #   ZORA_LAN_IP=...                  可选本机局域网 IP（自动探测失败时手填）
 #   ZORA_MIRRORS="..."               可选，自定义镜像源（空格分隔，优先于内置列表）
 #   ZORA_YES=1                       跳过询问 Hub 选择（按推荐一起装）
+#   ZORA_HUB_VARIANT=standard|chromium 选 Hub 标准版或 Chromium sidecar（增强）；非交互默认 standard
 #   ZORA_NO_DOCKER_INSTALL=1         不要提示自动安装 Docker
 #   ZORA_USE_LOCAL_IMAGES=1          本机已有镜像时跳过拉取（仅限离线 / 测试）
 #
@@ -42,7 +43,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'HELP'
 Zora 一键安装脚本（远程镜像版）
 用法：bash -c "$(curl -sSLf https://pay.zoramedia.top/skills/zora-install/install.sh)"
-会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐）。选择一起安装时会先部署 Hub，再把地址、统一访问 Key 和开关自动写入 Zora（开箱即用 MVP）。
+会自动检查 Linux（amd64 / arm64）+ Docker，问你是否一起安装 Zora Hub 聚合网关（推荐）。如选用 Hub，再选择：标准版（约 69MB），或 Chromium sidecar（增强，合计约 500MB，首次安装更久，支持 SeedHub 搜索）。选择一起安装时会先部署 Hub，再把地址、统一访问 Key 和开关自动写入 Zora（开箱即用 MVP）。
 没选 Hub 也完全可以：以后运行安装目录里的 update.sh，它会检测未安装并提供补装 Hub 的选项。
 安装结束会打印完整安装记录和更新说明的文件位置。
 安装后也可以自行二次开发 Zora Hub（尤其片源适配）：https://github.com/zoramedia/zora-hub
@@ -62,12 +63,12 @@ ask_text() {
   local prompt="$1" default_value="${2:-}" line=""
   printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r line <&3 || true
+    IFS= read -r -e line <&3 || true
     exec 3<&-
   else
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   fi
   if [ -z "$line" ]; then line="$default_value"; fi
   ANSWER="$line"
@@ -76,14 +77,14 @@ ask_secret() {
   local prompt="$1" line=""
   printf '%s' "$prompt" >&2
   if [ -t 0 ]; then
-    IFS= read -r -s line || true
+    IFS= read -r -s -e line || true
     printf '\n' >&2
   elif { exec 3</dev/tty; } 2>/dev/null; then
-    IFS= read -r -s line <&3 || true
+    IFS= read -r -s -e line <&3 || true
     exec 3<&-
     printf '\n' >&2
   else
-    IFS= read -r line || true
+    IFS= read -r -e line || true
   fi
   ANSWER="$line"
 }
@@ -166,17 +167,20 @@ case "$ARCH" in
   x86_64|amd64)
     WEB_IMAGE_REPO="pengnanke/zora-web"
     HUB_IMAGE_REPO="pengnanke/zora-hub"
+    HUB_BROWSER_IMAGE_REPO="pengnanke/zora-hub-chrom"
     ok "系统：Linux / $ARCH（$WEB_IMAGE_REPO / $HUB_IMAGE_REPO）"
     ;;
   aarch64|arm64)
     WEB_IMAGE_REPO="pengnanke/zora-web-arm"
     HUB_IMAGE_REPO="pengnanke/zora-hub-arm"
+    HUB_BROWSER_IMAGE_REPO="pengnanke/zora-hub-chrom-arm"
     ok "系统：Linux / $ARCH（$WEB_IMAGE_REPO / $HUB_IMAGE_REPO）"
     ;;
   *) fail "当前远程镜像只支持 linux/amd64 和 linux/arm64（arm64/v8）；你的架构是 $ARCH，暂不支持。" ;;
 esac
 WEB_IMAGE="${WEB_IMAGE_REPO}:latest"
 HUB_IMAGE="${HUB_IMAGE_REPO}:latest"
+HUB_BROWSER_IMAGE="${HUB_BROWSER_IMAGE_REPO}:latest"
 
 if ! have docker; then
   warn "未检测到 Docker。"
@@ -233,6 +237,34 @@ if [ -z "$INSTALL_HUB" ]; then
   done
 fi
 if [ "$INSTALL_HUB" = "1" ]; then ok "会一起安装 Zora Hub 聚合网关（默认端口 26791）。"; else info "只安装 Zora，不安装 Zora Hub。"; fi
+
+INSTALL_HUB_CHROM=0
+if [ "$INSTALL_HUB" = "1" ]; then
+  HUB_VARIANT="${ZORA_HUB_VARIANT:-}"
+  if [ -z "$HUB_VARIANT" ] && [ "${ZORA_YES:-0}" != "1" ]; then
+    printf '\n请选择 Zora Hub 版本（SeedHub 搜索需要 Chromium sidecar）：\n' >&2
+    printf '  1) 标准版：zora-hub 约 69MB 下载，安装较快。\n' >&2
+    printf '  2) Chromium sidecar（增强）：zora-hub + Chromium 浏览器助手，合计约 500MB 下载（额外约 430MB）；首次安装更久。\n' >&2
+    while :; do
+      ask_text "选择 [1/2，默认 1]: " "1"
+      case "$ANSWER" in
+        1|standard|标准|标准版) HUB_VARIANT=standard; break ;;
+        2|chrom|chromium|enhanced|增强|增强版) HUB_VARIANT=chromium; break ;;
+        *) warn "请输入 1 或 2。" ;;
+      esac
+    done
+  fi
+  case "$HUB_VARIANT" in
+    ""|standard|标准|标准版) INSTALL_HUB_CHROM=0 ;;
+    chrom|chromium|enhanced|增强|增强版) INSTALL_HUB_CHROM=1 ;;
+    *) fail "ZORA_HUB_VARIANT 只能是 standard 或 chromium。" ;;
+  esac
+  if [ "$INSTALL_HUB_CHROM" = "1" ]; then
+    ok "已选择 Chromium sidecar（增强）：合计约 500MB，首次安装更久，支持 SeedHub 搜索。"
+  else
+    ok "已选择标准版（约 69MB）；需要 SeedHub 可用 update.sh hub-chrom 升级为 Chromium sidecar（增强）。"
+  fi
+fi
 
 zora_project_exists() {
   local containers="" volumes=""
@@ -566,11 +598,35 @@ HUB_ACCESS_KEY=$HUB_ACCESS_KEY
 # HUB_DB_PATH=/app/data/zora-hub.sqlite
 EOF
   ) || fail "写 Zora Hub .env 失败"
-  chmod 600 "$HUB_INSTALL_DIR/.env" 2>/dev/null || true
+  if [ "$INSTALL_HUB_CHROM" = "1" ]; then
+    cat > "$HUB_INSTALL_DIR/docker-compose.override.yml" <<'ZORA_HUB_BROWSER_OVERRIDE'
+services:
+  app:
+    environment:
+      ZORA_SEEDHUB_BROWSER_URL: http://browser:3100
+  browser:
+    image: ${ZORA_SEEDHUB_BROWSER_IMAGE:-pengnanke/zora-hub-chrom:latest}
+    container_name: zorahub-browser
+    restart: unless-stopped
+    command: ["sh", "-c", "Xvfb :99 -screen 0 1365x900x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 & export DISPLAY=:99; exec node dist/seedhub-browser-server.js"]
+    environment:
+      ZORA_SEEDHUB_BROWSER_PORT: "3100"
+    networks: [zorahub_net]
+ZORA_HUB_BROWSER_OVERRIDE
+    cat >> "$HUB_INSTALL_DIR/.env" <<EOF
+
+# Chromium sidecar（增强）：SeedHub 搜索所需的浏览器助手镜像
+ZORA_SEEDHUB_BROWSER_IMAGE=$HUB_BROWSER_IMAGE
+EOF
+  fi
 
   cd "$HUB_INSTALL_DIR"
   "${DOCKER[@]}" compose config -q || fail "Zora Hub docker compose 配置校验失败。"
   if ! pull_image "$HUB_IMAGE"; then fail "Zora Hub 镜像拉取失败。"; fi
+  if [ "$INSTALL_HUB_CHROM" = "1" ]; then
+    if ! pull_image "$HUB_BROWSER_IMAGE"; then fail "Zora Hub Chromium sidecar（增强）镜像拉取失败；可检查网络后重试。"; fi
+    ok "Zora Hub Chromium sidecar（增强）镜像已准备好"
+  fi
   "${DOCKER[@]}" compose up -d --pull never || fail "Zora Hub 启动失败。"
   if ! wait_http "http://127.0.0.1:$HUB_PORT/health" '"service":"zora-hub"'; then
     "${DOCKER[@]}" compose logs --tail=150 app || true
@@ -583,6 +639,15 @@ EOF
   HUB_INFO="$(curl -fsS --max-time 10 -H "Authorization: Bearer $HUB_ACCESS_KEY" "http://127.0.0.1:$HUB_PORT/hub-info.json" || true)"
   [[ "$HUB_INFO" == *'"protocol":"zora-hub-info"'* ]] || fail "Zora Hub hub-info 验证失败，请检查日志。"
   ok "Zora Hub 能力接口验证通过（统一访问 Key 已生成）"
+  if [ "$INSTALL_HUB_CHROM" = "1" ]; then
+    BROWSER_OK=0
+    for attempt in $(seq 1 60); do
+      if "${DOCKER[@]}" compose exec -T browser node -e "fetch('http://127.0.0.1:3100/health').then(r=>r.text()).then(t=>process.exit(t.includes('zora-seedhub-browser')?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then BROWSER_OK=1; break; fi
+      sleep 1
+    done
+    [ "$BROWSER_OK" = "1" ] || fail "Zora Hub Chromium sidecar（增强）启动失败，请查看 docker compose logs browser。"
+    ok "Zora Hub Chromium sidecar（增强）健康检查通过（SeedHub 浏览器助手已就绪）"
+  fi
   "${DOCKER[@]}" compose ps
   ok "Zora Hub 安装并验证通过"
 fi
@@ -661,6 +726,11 @@ Zora Hub 部署目录：$HUB_INSTALL_DIR
 统一访问 Key：$HUB_ACCESS_KEY
 （安装时已自动写入 Zora「设置 → 聚合网关」，无需手动复制）
 EOF
+if [ "$INSTALL_HUB_CHROM" = "1" ]; then
+  printf 'Zora Hub 版本：Chromium sidecar（增强）\n浏览器助手容器：zorahub-browser\n'
+else
+  printf 'Zora Hub 版本：标准版（需要 SeedHub 时运行 bash %s/update.sh hub-chrom 升级为 Chromium sidecar 增强）\n' "$INSTALL_DIR"
+fi
 fi
 
 if [ "$INSTALL_HUB" = "1" ]; then

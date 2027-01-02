@@ -1,3 +1,4 @@
+import { normalizeSourceProxyUrl } from "./source-proxy-url.js";
 import Fastify from "fastify";
 import formbody from "@fastify/formbody";
 import { Readable } from "node:stream";
@@ -419,17 +420,6 @@ fastify.post("/admin/groups/:id/order", async (request, reply) => {
 interface SourceProxy { name: string; url: string; }
 const SOURCE_PROXIES_SETTING_KEY = "source.proxies";
 
-function normalizeSourceProxyUrl(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) return null;
-  try {
-    const url = new URL(value.includes("://") ? value : "http://" + value);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    if (!url.hostname) return null;
-    return url.toString();
-  } catch { return null; }
-}
-
 function parseSourceProxyText(raw: string): { proxies: SourceProxy[]; error?: string } {
   const proxies: SourceProxy[] = [];
   const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -439,7 +429,7 @@ function parseSourceProxyText(raw: string): { proxies: SourceProxy[]; error?: st
     const name = bar >= 0 ? line.slice(0, bar).trim() : "";
     const rawUrl = bar >= 0 ? line.slice(bar + 1).trim() : line;
     const url = normalizeSourceProxyUrl(rawUrl);
-    if (!url) return { proxies: [], error: "第 " + (i + 1) + " 行代理地址无效，格式应为 名称|http://IP:端口" };
+    if (!url) return { proxies: [], error: "第 " + (i + 1) + " 行代理地址无效，格式应为 名称|http://IP:端口 或 名称|socks5://IP:端口" };
     proxies.push({ name: name || "代理" + (proxies.length + 1), url });
   }
   return { proxies };
